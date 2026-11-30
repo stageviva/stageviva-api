@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 from dotenv import load_dotenv
 from openai import OpenAI
+from artist_profile import normalise_profile
 
 from ai_safety import reserve_ai_request
 from match_schema import MATCH_SCHEMA
@@ -835,6 +836,16 @@ def _apply_requirement_guards(
     auditions. The model still performs the full comparison and explanation.
     """
     result = _apply_technique_level_guard(artist_dna, opportunity, result)
+    profile = normalise_profile(artist_dna)
+    career = profile.get("career", {})
+    professional_required = opportunity.get("requirements", {}).get("experience", {}).get("professional_experience_required", {})
+    required = professional_required.get("value") if isinstance(professional_required, dict) else professional_required
+    if required is True and not career.get("professional_experience") and career.get("student_performances"):
+        overall = result.setdefault("overall", {})
+        if int(overall.get("match_score", 0) or 0) > 45:
+            overall.update(match_score=45, match_level="weak", recommendation="weak_match",
+                           summary="Professional experience is required; your recorded performances are educational credits.")
+        _add_gap(result, factor="Professional experience required", description="Student performances are valuable experience but do not establish professional company employment required by this opportunity.")
     artist_levels = {
         str(item.get("discipline", "")).strip().lower(): ("unknown" if item.get("confidence") in {"low", "unknown"} else str(item.get("level", "unknown")).lower())
         for item in artist_dna.get("disciplines", [])
@@ -945,7 +956,7 @@ def _assessment(artist: dict, opportunity: dict, result: dict) -> dict:
     model_overall = prior.get("model_overall", dict(overall))
     overall.update(model_overall)
     result["gaps"] = [gap for gap in result.get("gaps", [])
-                      if gap.get("factor") not in {"Mandatory height", "Gender requirement", "Work rights and visa", "Preferred work location", "Required skill not evidenced", "Required technique level", "Student enrolment"}]
+                      if gap.get("factor") not in {"Mandatory height", "Gender requirement", "Work rights and visa", "Preferred work location", "Required skill not evidenced", "Required technique level", "Student enrolment", "Professional experience required"}]
     result = _apply_requirement_guards(artist, opportunity, result)
     result = _apply_location_and_work_rights_guard(artist, opportunity, result)
     result = _apply_gender_requirement_guard(artist, opportunity, result)
@@ -1046,7 +1057,7 @@ def match_artist_to_opportunity(
     )
 
     load_dotenv()
-
+    artist_dna = normalise_profile(artist_dna)
     preferences = artist_dna.get("preferences", {}) if isinstance(artist_dna, dict) else {}
     availability = preferences.get("availability", "unknown") if isinstance(preferences, dict) else "unknown"
     confirmed_at = preferences.get("availability_confirmed_at", "unknown") if isinstance(preferences, dict) else "unknown"

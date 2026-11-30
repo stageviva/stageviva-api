@@ -291,6 +291,7 @@ ARTIST_SCHEMA = _object({
         "name": STRING,
 
         "age": STRING,
+        "date_of_birth": STRING,
 
         # This is deliberately performer-confirmed where it is not explicitly
         # stated in the CV.  It must never be inferred from a name, photo or
@@ -368,6 +369,8 @@ ARTIST_SCHEMA = _object({
             "maxItems": 12,
             "items": PROFESSIONAL_EXPERIENCE,
         },
+        "student_performances": {"type": "array", "maxItems": 12, "items": PROFESSIONAL_EXPERIENCE},
+        "unclassified_performances": {"type": "array", "maxItems": 6, "items": PROFESSIONAL_EXPERIENCE},
 
         "trajectory": _string_array(),
     }),

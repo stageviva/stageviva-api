@@ -12,6 +12,7 @@ from openai import OpenAI
 
 from ai_safety import reserve_ai_request
 from artist_schema import ARTIST_SCHEMA
+from artist_profile import normalise_profile
 
 
 # Structured CV extraction needs fast, reliable JSON rather than long-form
@@ -412,6 +413,13 @@ Extract:
 - locations
 
 Distinguish professional experience from education.
+Put school, college and student performances in career.student_performances,
+not professional_experience. Use the named institution/company, role, dates
+and source context to classify; a school performance is not company employment.
+A professional guest contract at a college can still be professional. Do not
+invent an employer from a city or venue name. Only genuinely ambiguous credits
+go in career.unclassified_performances, so the performer can clarify those few.
+Keep each credit in exactly one of those arrays. Do not ask about clear cases.
 
 PROFESSIONAL CREDIT PRIORITY:
 - Preserve every recent, current, forthcoming, or especially significant
@@ -582,6 +590,7 @@ Extract:
 
 - name
 - age
+- date_of_birth (ISO YYYY-MM-DD when explicitly stated; otherwise "unknown")
 - nationality
 - location
 
@@ -711,7 +720,7 @@ def analyse_artist(
         artist = _normalise_artist_disciplines(artist)
         artist = _supplement_explicit_performance_disciplines(artist, cv_text)
         artist = _cap_training_only_classical_ballet(artist)
-        return _remove_appearance_from_nationality(artist)
+        return normalise_profile(_remove_appearance_from_nationality(artist), cv_text)
 
     except json.JSONDecodeError as error:
         raise ArtistAnalysisError(
@@ -799,6 +808,9 @@ Your task is to catch omissions before the performer sees their profile:
   be represented as singing; an explicit jazz credit or skill as jazz.
 - Classical ballet may be high only for a demonstrated professional ballet
   career, never merely for training or an isolated skill listing.
+- Educational/student performances belong only in career.student_performances.
+  Keep genuinely unclear credits in career.unclassified_performances. Preserve
+  explicit date_of_birth; never invent an age from graduation or career dates.
 
 Use the CV as the sole source. Preserve correct draft content; do not invent
 facts. Return only JSON matching the schema.

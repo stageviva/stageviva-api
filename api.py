@@ -32,6 +32,8 @@ from pwdlib import PasswordHash
 
 from artist_intelligence import analyse_artist, enrich_artist_dna
 import apple_billing
+from artist_profile import age_from_birth, known_age, normalise_gender, normalise_profile, experience_id
+from ai_safety import AIRequestsDisabledError
 from billing import (
     BillingConfigurationError,
     BillingProviderError,
@@ -662,12 +664,15 @@ async def lifespan(_: FastAPI):
         ).start()
     import_stop = threading.Event()
     import_thread = _start_import_worker(import_stop)
+    matching_thread = threading.Thread(target=_cv_matching_retry_worker, args=(import_stop,), daemon=True)
+    matching_thread.start()
     try:
         yield
     finally:
         import_stop.set()
         if import_thread:
             import_thread.join(timeout=2)
+        matching_thread.join(timeout=2)
 
 
 app = FastAPI(title="StageViva API", version="0.1.0", lifespan=lifespan)
@@ -1047,17 +1052,7 @@ def _is_missing(value: Any) -> bool:
 
 def _age_from_date_of_birth(value: Any, today: date | None = None) -> str | None:
     """Calculate age from a confirmed date rather than asking AI to infer it."""
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    for pattern in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
-        try:
-            born = datetime.strptime(raw, pattern).date()
-            current = today or date.today()
-            return str(current.year - born.year - ((current.month, current.day) < (born.month, born.day)))
-        except ValueError:
-            continue
-    return None
+    return age_from_birth(value, today)
 
 
 def _synchronise_date_of_birth(identity: dict[str, Any]) -> None:
@@ -1076,7 +1071,7 @@ _GENDER_ALIASES = {
 
 def _normalise_gender(value: Any) -> str:
     """Normalise a performer-confirmed gender without making assumptions."""
-    return _GENDER_ALIASES.get(str(value or "").strip().lower(), "unknown")
+    return normalise_gender(value)
 
 
 def _availability_review_due(preferences: dict[str, Any], today: date | None = None) -> bool:
@@ -1087,9 +1082,8 @@ def _availability_review_due(preferences: dict[str, Any], today: date | None = N
     try:
         last_confirmation = date.fromisoformat(confirmed_at)
     except ValueError:
-        # Older CVs have an availability value but no moment attached to it.
-        # One gentle prompt establishes the first reliable anchor.
-        return True
+        # Missing confirmation time cannot truthfully mean "over a month ago".
+        return False
     return ((today or date.today()) - last_confirmation).days >= 30
 
 
@@ -1104,7 +1098,7 @@ def _matching_profile_questions(artist_dna: dict[str, Any]) -> list[dict[str, An
     eligibility = artist_dna.get("eligibility", {})
     preferences = artist_dna.get("preferences", {})
     questions: list[dict[str, Any]] = []
-    if _is_missing(identity.get("date_of_birth")):
+    if _age_from_date_of_birth(identity.get("date_of_birth")) is None and not known_age(identity.get("age")):
         questions.append({"id": "date_of_birth", "question": "What is your date of birth?", "type": "date"})
     if _is_missing(identity.get("gender")):
         questions.append({
@@ -1143,6 +1137,13 @@ def _matching_profile_questions(artist_dna: dict[str, Any]) -> list[dict[str, An
             "id": "contract_preferences", "question": "What kinds of opportunity are you looking for?",
             "type": "multi_select", "options": ["Paid company contract", "Freelance/project work", "Apprenticeship or trainee role", "Cruise/resort contract", "Commercial or screen work"],
         })
+    unresolved = [entry for entry in artist_dna.get("career", {}).get("unclassified_performances", []) if isinstance(entry, dict) and not entry.get("classification_deferred")]
+    for entry in unresolved[:3]:
+        if isinstance(entry, dict):
+            label = " - ".join(str(entry.get(k) or "").strip() for k in ("organisation", "role", "start_date") if entry.get(k))
+            questions.append({"id": f"performance_kind:{experience_id(entry)}",
+                              "question": f"Was this professional work or a student performance? {label}",
+                              "type": "single_select", "options": ["Professional work", "Student performance", "Not sure"]})
     return questions
 
 
@@ -1152,7 +1153,7 @@ def _artist_dna_with_profile_questions(artist_dna: dict[str, Any]) -> dict[str, 
     The CV model identifies gaps, while this layer consistently turns the
     important gaps into the short setup questions the product can ask.
     """
-    enriched = json.loads(json.dumps(artist_dna))
+    enriched = normalise_profile(artist_dna)
     intelligence = enriched.setdefault("intelligence", {})
     generated = _matching_profile_questions(enriched)
     intelligence["questions_to_ask"] = [item["question"] for item in generated]
@@ -1170,21 +1171,26 @@ def get_profile_questions(user: CurrentUser, storage: Storage) -> dict[str, Any]
 
 def _match_artist_against_catalogue(
     artist_id: str, artist_dna: dict[str, Any], storage: StageVivaStorage,
+    *, targets: list[str] | None = None, reuse_existing: bool = False, progress: Any = None,
 ) -> dict[str, int]:
-    matched = queued = failed = 0
+    matched = queued = failed = budget_blocked = configuration_blocked = 0
     refresh_limit = max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20")))
-    opportunities = storage.list_opportunity_dnas(limit=refresh_limit)
+    opportunities = storage.list_opportunity_dnas(limit=None if targets is not None else refresh_limit)
+    if targets is not None:
+        opportunities = [(key, value) for key, value in opportunities if key in set(targets)]
+    prior = {key: match for key, _, match in storage.list_cached_matches_for_artist(artist_id)} if reuse_existing else {}
 
     # OpenAI matching is network-bound. Evaluate a small group concurrently,
     # then keep database writes serial so SQLite remains reliable.
-    results: dict[str, dict[str, Any]] = {}
     pending = []
     for opportunity_id, opportunity in opportunities:
-        cached = storage.cached_match(artist_id, opportunity_id, match_input_signature(artist_dna, opportunity))
+        cached = prior.get(opportunity_id) or storage.cached_match(artist_id, opportunity_id, match_input_signature(artist_dna, opportunity))
         if cached is None:
             pending.append((opportunity_id, opportunity))
         else:
             matched += 1
+    if progress:
+        progress(matched)
     with ThreadPoolExecutor(max_workers=min(2, max(1, len(opportunities)))) as executor:
         futures = {
             executor.submit(match_artist_to_opportunity, artist_dna, opportunity): opportunity_id
@@ -1193,20 +1199,25 @@ def _match_artist_against_catalogue(
         for future in as_completed(futures):
             opportunity_id = futures[future]
             try:
-                results[opportunity_id] = future.result()
-            except Exception:
+                result = future.result()
+                # Persist each success immediately; a later timeout/restart
+                # must not discard it or charge for that comparison again.
+                storage.upsert_match(artist_id, opportunity_id, result)
+                matched += 1
+                if _is_actionable_match(result) and result.get("overall", {}).get("recommendation") in {"strong_match", "good_match"}:
+                    queued += int(storage.queue_notification(artist_id, opportunity_id, result))
+            except Exception as error:
                 failed += 1
+                if isinstance(error, AIRequestsDisabledError):
+                    if "daily" in str(error).lower():
+                        budget_blocked += 1
+                    else:
+                        configuration_blocked += 1
                 logger.exception("Matching failed for opportunity %s", opportunity_id)
-
-    for opportunity_id, _ in opportunities:
-        result = results.get(opportunity_id)
-        if result is None:
-            continue
-        storage.upsert_match(artist_id, opportunity_id, result)
-        matched += 1
-        if _is_actionable_match(result) and result.get("overall", {}).get("recommendation") in {"strong_match", "good_match"}:
-            queued += int(storage.queue_notification(artist_id, opportunity_id, result))
-    return {"matched_opportunities": matched, "queued_notifications": queued, "failed_matches": failed}
+            if progress:
+                progress(matched)
+    return {"matched_opportunities": matched, "queued_notifications": queued, "failed_matches": failed,
+            "budget_blocked": budget_blocked, "configuration_blocked": configuration_blocked}
 
 
 def _match_opportunity_against_registered_artists(
@@ -1243,6 +1254,7 @@ def _store_artist_and_refresh_cached_guards(
     user_id: str, artist_dna: dict[str, Any], storage: StageVivaStorage,
 ) -> dict[str, int]:
     """Save profile edits without a catalogue-wide billable rematch."""
+    artist_dna = normalise_profile(artist_dna)
     artist_id = storage.upsert_artist_for_user(user_id, artist_dna)
     refreshed = queued = 0
     for opportunity_id, opportunity, existing_match in storage.list_cached_matches_for_artist(artist_id):
@@ -1544,19 +1556,43 @@ def _finish_uploaded_cv_matches(user_id: str) -> None:
     storage = StageVivaStorage(DATABASE_PATH)
     try:
         job = storage.get_cv_analysis(user_id)
-        if not job or job["status"] != "matching":
+        resuming = bool(job and (job.get("matching_targets_json") or job["status"] == "matching_failed"))
+        if not job or not storage.claim_cv_matching(user_id):
             return
+        job = storage.get_cv_analysis(user_id) or job
         artist = storage.get_artist_for_user(user_id)
         if not artist:
             storage.complete_cv_matching(user_id, failed=True)
             return
-        result = _match_artist_against_catalogue(artist["id"], artist["dna"], storage)
-        storage.complete_cv_matching(user_id, failed=bool(result.get("failed_matches")))
+        targets = json.loads(job.get("matching_targets_json") or "null")
+        if targets is None:
+            targets = [key for key, _ in storage.list_opportunity_dnas(limit=max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20"))))]
+        result = _match_artist_against_catalogue(artist["id"], artist["dna"], storage,
+            targets=targets, reuse_existing=resuming,
+            progress=lambda completed: storage.save_matching_progress(user_id, targets, completed))
+        reason = "daily_budget" if result.get("budget_blocked") else "configuration" if result.get("configuration_blocked") else None
+        storage.complete_cv_matching(user_id, failed=bool(result.get("failed_matches")), pause_reason=reason)
     except Exception:
         logger.exception("Post-CV matching failed for user %s", user_id)
         storage.complete_cv_matching(user_id, failed=True)
     finally:
         storage.close()
+
+
+def _cv_matching_retry_worker(stop: threading.Event) -> None:
+    while not stop.wait(15):
+        storage = StageVivaStorage(DATABASE_PATH)
+        try:
+            pending = storage.due_cv_matching()
+        except Exception:
+            logger.exception("Could not check matching recovery queue")
+            pending = []
+        finally:
+            storage.close()
+        for user_id in pending:
+            if stop.is_set():
+                return
+            _finish_uploaded_cv_matches(user_id)
 
 
 @app.put("/me/artist-dna")
@@ -1576,6 +1612,60 @@ def get_headshot(user: CurrentUser) -> FileResponse:
         filename=f"stageviva-headshot{headshot.suffix}",
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+def _headshot_recovery_marker(user_id: str) -> Path:
+    return UPLOADS_DIR / user_id / ".headshot_recovery_v2"
+
+
+def _recover_cv_portrait(user_id: str, cv_path: str) -> None:
+    found = extract_cv_headshot(cv_path, _headshot_path(user_id))
+    marker = _headshot_recovery_marker(user_id)
+    marker.write_text(json.dumps({"status": "ready" if found else "failed", "started_at": datetime.now(timezone.utc).isoformat()}))
+    if found:
+        storage = StageVivaStorage(DATABASE_PATH)
+        try:
+            artist = storage.get_artist_for_user(user_id)
+            if artist:
+                _set_cv_headshot_available(user_id, artist["dna"])
+                storage.upsert_artist_for_user(user_id, artist["dna"])
+        finally:
+            storage.close()
+
+
+@app.get("/me/headshot/extraction")
+def headshot_extraction_status(user: CurrentUser) -> dict[str, str]:
+    if _available_headshot_path(user["id"]):
+        return {"status": "ready"}
+    marker = _headshot_recovery_marker(user["id"])
+    if not marker.is_file():
+        return {"status": "not_started"}
+    try:
+        state = json.loads(marker.read_text())
+        if state.get("status") == "processing" and (datetime.now(timezone.utc) - datetime.fromisoformat(state["started_at"])).total_seconds() > 300:
+            return {"status": "failed"}
+        return {"status": str(state.get("status", "failed"))}
+    except (OSError, ValueError, KeyError):
+        return {"status": "processing"}
+
+
+@app.post("/me/headshot/from-cv", status_code=status.HTTP_202_ACCEPTED)
+def recover_my_cv_portrait(user: CurrentUser, background_tasks: BackgroundTasks) -> dict[str, str]:
+    existing = headshot_extraction_status(user)
+    if existing["status"] != "not_started":
+        return existing
+    cv_path = _latest_cv_path(user["id"])
+    if not cv_path or cv_path.suffix.lower() == ".txt":
+        raise HTTPException(status_code=422, detail="This saved CV contains no extractable image. Please upload a headshot.")
+    marker = _headshot_recovery_marker(user["id"])
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with marker.open("x") as handle:
+            json.dump({"status": "processing", "started_at": datetime.now(timezone.utc).isoformat()}, handle)
+    except FileExistsError:
+        return headshot_extraction_status(user)
+    background_tasks.add_task(_recover_cv_portrait, user["id"], str(cv_path))
+    return {"status": "processing"}
 
 
 @app.put("/me/headshot")
@@ -1682,10 +1772,26 @@ def _apply_profile_answers_locally(
             preferences["contract_preferences"] = selected
             # Keep the earlier profile field aligned for existing screens.
             preferences["target_roles"] = selected
+        elif question.startswith("performance_kind:"):
+            identifier = question.split(":", 1)[1]
+            career = updated.setdefault("career", {})
+            entries = career.get("unclassified_performances", [])
+            entry = next((row for row in entries if experience_id(row) == identifier), None)
+            if entry is None:
+                continue
+            if value == "Not sure":
+                entry["classification_deferred"] = True
+            elif value in {"Professional work", "Student performance"}:
+                kind = "professional" if value == "Professional work" else "student"
+                entry["classification_confirmed"] = kind
+                career.setdefault("professional_experience" if kind == "professional" else "student_performances", []).append(entry)
+                career["unclassified_performances"] = [row for row in entries if experience_id(row) != identifier]
+            else:
+                continue
         else:
             continue
         applied += 1
-    return updated, applied
+    return normalise_profile(updated), applied
 
 
 @app.patch("/me/artist-dna")
@@ -1697,6 +1803,9 @@ def update_artist_dna(payload: ArtistDNAUpdateRequest, user: CurrentUser, storag
     if not payload.updates:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No profile changes supplied.")
     updated_dna = _deep_merge(artist["dna"], payload.updates)
+    supplied_identity = payload.updates.get("identity", {})
+    if isinstance(supplied_identity, dict) and not _is_missing(supplied_identity.get("date_of_birth")) and _age_from_date_of_birth(supplied_identity["date_of_birth"]) is None:
+        raise HTTPException(status_code=422, detail="Please enter a valid date of birth in the past.")
     preference_updates = payload.updates.get("preferences")
     if isinstance(preference_updates, dict) and "availability" in preference_updates:
         _confirm_availability(
@@ -1766,6 +1875,7 @@ async def upload_cv(
                 output.flush()
                 os.fsync(output.fileno())
             _headshot_check_marker(user["id"]).unlink(missing_ok=True)
+            _headshot_recovery_marker(user["id"]).unlink(missing_ok=True)
             temporary.replace(cv_path)
         finally:
             if temporary is not None:
@@ -1803,11 +1913,16 @@ def get_cv_analysis(user: CurrentUser, storage: Storage, include_profile: bool =
             "cv_uploads": _cv_upload_allowance(user, storage),
         }
     response: dict[str, Any] = dict(job)
+    response.pop("matching_targets_json", None)
+    response.pop("matching_lease_until", None)
     phase = str(job["status"])
     response["profile_ready"] = phase in {"matching", "matching_failed", "complete"}
     response["matching_status"] = {
         "matching": "processing", "matching_failed": "failed", "complete": "complete",
     }.get(phase, "not_started")
+    if phase == "matching_failed" and job.get("matching_retry_at"):
+        response["matching_status"] = "processing"
+    response["can_retry_matching"] = phase == "matching_failed" and not job.get("matching_retry_at") and (int(job.get("matching_attempts") or 0) < 4 or str(job.get("matching_updated_at") or "") < date.today().isoformat())
     if response["profile_ready"]:
         # Existing Android builds understand 'complete', so they can open the
         # saved profile too. New clients also show the separate matching phase.
@@ -1819,6 +1934,18 @@ def get_cv_analysis(user: CurrentUser, storage: Storage, include_profile: bool =
         artist = storage.get_artist_for_user(user["id"])
         response["artist_dna"] = _artist_dna_with_profile_questions(artist["dna"]) if artist else None
     return response
+
+
+@app.post("/me/cv-analysis/retry-matches", status_code=status.HTTP_202_ACCEPTED)
+def retry_my_cv_matches(user: CurrentUser, storage: Storage) -> dict[str, Any]:
+    job = storage.get_cv_analysis(user["id"])
+    if not job or job["status"] not in {"matching", "matching_failed"}:
+        raise HTTPException(status_code=409, detail="There is no unfinished matching job to retry.")
+    if job["status"] == "matching" or job.get("matching_retry_at"):
+        return {"queued": True}
+    if not storage.queue_cv_matching_retry(user["id"]):
+        raise HTTPException(status_code=429, detail="Matching recovery is cooling down or has reached its retry limit. Please try again later.")
+    return {"queued": True}
 
 
 @app.post("/internal/daily-source-scan", status_code=status.HTTP_202_ACCEPTED)

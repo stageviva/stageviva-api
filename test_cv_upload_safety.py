@@ -115,7 +115,7 @@ class CvUploadSafetyTest(unittest.TestCase):
             self.assertEqual(self.upload().status_code, 202)
         entered, release = threading.Event(), threading.Event()
 
-        def slow_matches(*args):
+        def slow_matches(*args, **kwargs):
             entered.set()
             if not release.wait(10):
                 raise AssertionError("Synthetic matching was never released")
@@ -171,7 +171,8 @@ class CvUploadSafetyTest(unittest.TestCase):
         status = self.client.get("/me/cv-analysis", headers=self.headers).json()
         self.assertEqual(status["status"], "complete")
         self.assertTrue(status["profile_ready"])
-        self.assertEqual(status["matching_status"], "failed")
+        self.assertEqual(status["matching_status"], "processing")
+        self.assertIsNotNone(status["matching_retry_at"])
         self.assertIsNone(status["error"])
         self.assertEqual(status["cv_uploads"]["used"], 1)
         self.assertIsNotNone(status["artist_dna"])
@@ -193,7 +194,8 @@ class CvUploadSafetyTest(unittest.TestCase):
             analyse.assert_not_called()
         status = self.client.get("/me/cv-analysis", headers=self.headers).json()
         self.assertTrue(status["profile_ready"])
-        self.assertEqual(status["matching_status"], "failed")
+        self.assertEqual(status["matching_status"], "processing")
+        self.assertIsNotNone(status["matching_retry_at"])
 
     def test_partial_matching_failure_is_reported_instead_of_claiming_success(self):
         storage = Mock()

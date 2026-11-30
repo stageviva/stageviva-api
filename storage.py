@@ -10,13 +10,14 @@ import re
 import sqlite3
 import time
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from opportunity_discovery import DiscoveredOpportunity
 from opportunity_lifecycle import opportunity_deadline
+from artist_profile import normalise_profile
 
 
 def merge_opportunity_updates(opportunity: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
@@ -358,6 +359,15 @@ class StageVivaStorage:
         self._ensure_column("notification_outbox", "read_at", "TEXT")
         self._ensure_column("notification_outbox", "email_sent_at", "TEXT")
         self._ensure_column("users", "external_auth_id", "TEXT")
+        for name, declaration in {
+            "matching_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "matching_retry_at": "TEXT", "matching_lease_until": "TEXT",
+            "matching_updated_at": "TEXT", "matching_targets_json": "TEXT",
+            "matching_completed": "INTEGER NOT NULL DEFAULT 0",
+            "matching_total": "INTEGER NOT NULL DEFAULT 0",
+            "matching_pause_reason": "TEXT",
+        }.items():
+            self._ensure_column("cv_analysis_jobs", name, declaration)
         # Existing beta testers keep their entitlement. New accounts are
         # explicitly created as Free below, regardless of an old SQLite column
         # default left behind by a prior deployment.
@@ -819,6 +829,7 @@ class StageVivaStorage:
 
     def upsert_artist_for_user(self, user_id: str, artist: dict[str, Any]) -> str:
         """Store a user's Artist DNA without relying on their display name."""
+        artist = normalise_profile(artist)
         name = str(artist.get("identity", {}).get("name") or "unknown artist")
         artist_id = _stable_id("artist", user_id)
         self.connection.execute("""
@@ -1240,16 +1251,71 @@ class StageVivaStorage:
 
     def mark_cv_profile_ready(self, user_id: str) -> None:
         self.connection.execute("""
-            UPDATE cv_analysis_jobs SET status = 'matching', error = NULL
+            UPDATE cv_analysis_jobs SET status = 'matching', error = NULL,
+                matching_attempts = 0, matching_retry_at = NULL, matching_lease_until = NULL,
+                matching_updated_at = ?, matching_targets_json = NULL,
+                matching_completed = 0, matching_total = 0, matching_pause_reason = NULL
             WHERE user_id = ? AND status = 'processing'
-        """, (user_id,))
+        """, (_utc_now(), user_id))
         self.connection.commit()
 
-    def complete_cv_matching(self, user_id: str, *, failed: bool = False) -> None:
+    def complete_cv_matching(self, user_id: str, *, failed: bool = False, pause_reason: str | None = None) -> None:
+        from datetime import timedelta
+        job = self.get_cv_analysis(user_id) or {}
+        attempts = int(job.get("matching_attempts") or 0)
+        retry_at = (datetime.now(timezone.utc) + timedelta(minutes=2 * max(1, attempts))).isoformat() if failed and attempts < 3 else None
+        if pause_reason == "daily_budget":
+            retry_at = (datetime.now(timezone.utc).replace(hour=0, minute=1, second=0, microsecond=0) + timedelta(days=1)).isoformat()
+            attempts = max(0, attempts - 1)
+        elif pause_reason == "configuration":
+            retry_at = None
         self.connection.execute("""
-            UPDATE cv_analysis_jobs SET status = ?, completed_at = ?
+            UPDATE cv_analysis_jobs SET status = ?, completed_at = ?, matching_retry_at = ?,
+                matching_lease_until = NULL, matching_updated_at = ?
+                , matching_pause_reason = ?, matching_attempts = ?
             WHERE user_id = ? AND status = 'matching'
-        """, ("matching_failed" if failed else "complete", _utc_now(), user_id))
+        """, ("matching_failed" if failed else "complete", _utc_now(), retry_at, _utc_now(), pause_reason, attempts, user_id))
+        self.connection.commit()
+
+    def claim_cv_matching(self, user_id: str) -> bool:
+        from datetime import timedelta
+        now = _utc_now()
+        lease = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        cursor = self.connection.execute("""
+            UPDATE cv_analysis_jobs SET status='matching', matching_attempts=matching_attempts+1,
+                matching_lease_until=?, matching_updated_at=?, matching_retry_at=NULL, matching_pause_reason=NULL
+            WHERE user_id=? AND matching_attempts < 4 AND (
+                (status='matching' AND (matching_lease_until IS NULL OR matching_lease_until < ?)) OR
+                (status='matching_failed' AND matching_retry_at IS NOT NULL AND matching_retry_at <= ?)
+            )
+        """, (lease, now, user_id, now, now))
+        self.connection.commit()
+        return cursor.rowcount == 1
+
+    def queue_cv_matching_retry(self, user_id: str) -> bool:
+        now = _utc_now()
+        cursor = self.connection.execute("""
+            UPDATE cv_analysis_jobs SET matching_retry_at=?, matching_updated_at=?,
+                matching_attempts=CASE WHEN matching_updated_at < ? THEN 0 ELSE matching_attempts END
+            WHERE user_id=? AND status='matching_failed' AND (matching_attempts < 4 OR matching_updated_at < ?)
+                AND (matching_retry_at IS NULL OR matching_retry_at <= ?)
+                AND (matching_updated_at IS NULL OR matching_updated_at < ?)
+        """, (now, now, datetime.now(timezone.utc).date().isoformat(), user_id, datetime.now(timezone.utc).date().isoformat(), now, (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()))
+        self.connection.commit()
+        return cursor.rowcount == 1
+
+    def due_cv_matching(self) -> list[str]:
+        now = _utc_now()
+        return [str(row[0]) for row in self.connection.execute("""
+            SELECT user_id FROM cv_analysis_jobs WHERE matching_attempts < 4 AND (
+                (status='matching_failed' AND matching_retry_at IS NOT NULL AND matching_retry_at <= ?) OR
+                (status='matching' AND (matching_lease_until IS NULL OR matching_lease_until < ?))
+            ) LIMIT 5
+        """, (now, now)).fetchall()]
+
+    def save_matching_progress(self, user_id: str, targets: list[str], completed: int) -> None:
+        self.connection.execute("UPDATE cv_analysis_jobs SET matching_targets_json=?, matching_completed=?, matching_total=?, matching_updated_at=?, matching_lease_until=? WHERE user_id=? AND status='matching'",
+                                (json.dumps(targets), completed, len(targets), _utc_now(), (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(), user_id))
         self.connection.commit()
 
     def list_matching_cv_analyses(self) -> list[str]:
@@ -1260,7 +1326,7 @@ class StageVivaStorage:
 
     def get_cv_analysis(self, user_id: str) -> dict[str, Any] | None:
         row = self.connection.execute(
-            "SELECT status, error, started_at, completed_at FROM cv_analysis_jobs WHERE user_id = ?",
+            "SELECT status, error, started_at, completed_at, matching_attempts, matching_retry_at, matching_lease_until, matching_updated_at, matching_targets_json, matching_completed, matching_total, matching_pause_reason FROM cv_analysis_jobs WHERE user_id = ?",
             (user_id,),
         ).fetchone()
         return dict(row) if row else None
@@ -1305,7 +1371,7 @@ class StageVivaStorage:
         if not row:
             return None
         artist = dict(row)
-        artist["dna"] = json.loads(artist.pop("dna_json"))
+        artist["dna"] = normalise_profile(json.loads(artist.pop("dna_json")))
         return artist
 
     def list_registered_artists(self) -> list[tuple[str, dict[str, Any]]]:
@@ -1313,7 +1379,7 @@ class StageVivaStorage:
             SELECT artists.id, artists.dna_json FROM users
             JOIN artists ON artists.id = users.artist_id
         """).fetchall()
-        return [(row["id"], json.loads(row["dna_json"])) for row in rows]
+        return [(row["id"], normalise_profile(json.loads(row["dna_json"]))) for row in rows]
 
     def list_opportunity_dnas(self, limit: int | None = None) -> list[tuple[str, dict[str, Any]]]:
         query = (

@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import re
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +37,30 @@ def _headshot_choice(response_text: str, candidate_count: int) -> int | None:
 
 def _candidate_images(cv_path: str | Path) -> list[Any]:
     """Return only reasonably-sized, displayed PDF images likely to be photos."""
-    if Path(cv_path).suffix.lower() != ".pdf":
-        return []
+    from PIL import Image, ImageOps
+    path = Path(cv_path)
+    if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+        with Image.open(path) as image:
+            if image.width * image.height > 40_000_000:
+                return []
+            page = ImageOps.exif_transpose(image).convert("RGB")
+            page.info["stageviva_document"] = True
+            return [page]
+    if path.suffix.lower() == ".docx":
+        candidates = []
+        with zipfile.ZipFile(path) as archive:
+            for item in archive.infolist():
+                if not item.filename.startswith("word/media/") or item.file_size > 10 * 1024 * 1024:
+                    continue
+                try:
+                    with Image.open(io.BytesIO(archive.read(item))) as image:
+                        if min(image.size) >= 120 and image.width * image.height <= 40_000_000:
+                            candidates.append(ImageOps.exif_transpose(image).convert("RGB"))
+                except (OSError, ValueError):
+                    continue
+        return sorted(candidates, key=lambda image: image.width * image.height, reverse=True)[:MAX_CANDIDATES]
+    if path.suffix.lower() != ".pdf":
+        return []  # Plain text cannot contain a headshot.
     reader = PdfReader(str(cv_path))
     candidates: list[Any] = []
     for page in reader.pages:
@@ -46,16 +70,54 @@ def _candidate_images(cv_path: str | Path) -> list[Any]:
                     continue
                 image = item.image
                 width, height = image.size
+                if width * height > 40_000_000:
+                    continue
                 if min(width, height) < 120 or width * height < 25_000:
                     continue
                 aspect_ratio = width / height if height else 0
                 if not 0.45 <= aspect_ratio <= 1.8:
                     continue
-                candidates.append(image.copy())
+                candidate = image.copy()
+                candidate.info["stageviva_document"] = not bool((page.extract_text() or "").strip())
+                candidates.append(candidate)
         except Exception:
             # A malformed image object must never fail the CV analysis itself.
             continue
-    return sorted(candidates, key=lambda image: image.size[0] * image.size[1], reverse=True)[:MAX_CANDIDATES]
+    # Scanned pages and PDFs whose artwork is vector-only need rendered-page
+    # fallback. The same vision call locates the portrait within the page.
+    candidates = sorted(candidates, key=lambda image: image.size[0] * image.size[1], reverse=True)[:4]
+    import pymupdf as fitz
+    with fitz.open(path) as document:
+        for page in list(document)[:2]:
+            scale = min(1.5, 1800 / max(page.rect.width, page.rect.height))
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            image.info["stageviva_document"] = True
+            candidates.append(image)
+    return candidates[:MAX_CANDIDATES]
+
+
+def _portrait_crop(response_text: str, candidates: list[Any]) -> Any | None:
+    """Validate a normalised portrait box before cropping; never use a whole CV."""
+    try:
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", str(response_text).strip(), flags=re.I))
+        number, box = data["image"], data["box"]
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= len(candidates):
+            return None
+        if not isinstance(box, list) or len(box) != 4 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in box):
+            return None
+        x1, y1, x2, y2 = box
+        if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
+            return None
+        image = candidates[number - 1]
+        if image.info.get("stageviva_document") and (x2 - x1) * (y2 - y1) > 700_000:
+            return None
+        crop = image.crop((round(x1 * image.width / 1000), round(y1 * image.height / 1000), round(x2 * image.width / 1000), round(y2 * image.height / 1000)))
+        if min(crop.size) < 80 or not 0.45 <= crop.width / crop.height <= 1.8:
+            return None
+        return crop
+    except (ValueError, TypeError, KeyError, IndexError):
+        return None
 
 
 def _choose_headshot(candidates: list[Any], client: OpenAI) -> Any | None:
@@ -66,29 +128,35 @@ def _choose_headshot(candidates: list[Any], client: OpenAI) -> Any | None:
         "type": "input_text",
         "text": (
             "These are images embedded in one performer's CV, numbered in order. "
-            "Choose an image ONLY if it is a clear, professional-looking headshot or "
-            "upper-body portrait of one real person. Do not select a logo, poster, "
+            "Locate a clear headshot or upper-body portrait of one person, including "
+            "a portrait embedded inside a screenshot, scanned CV page or document. "
+            "Choose only the photo rectangle, including hair/head/shoulders with "
+            "breathing space; exclude surrounding CV text and page margins. "
+            "Do not select a logo, poster, "
             "production image, group photograph, illustration, or decorative graphic. "
             "Do not identify the person or infer personal attributes. "
-            "Reply exactly HEADSHOT: N, or NONE."
+            'Reply JSON only: {"image": N, "box": [left, top, right, bottom]}, '
+            'coordinates from 0 to 1000 relative to that image. If no usable '
+            'portrait exists reply {"image": 0, "box": []}. Never invent one.'
         ),
     }]
     for index, image in enumerate(candidates, start=1):
         encoded = io.BytesIO()
-        image.convert("RGB").save(encoded, format="JPEG", quality=82)
+        preview = image.convert("RGB")
+        preview.thumbnail((1800, 1800))
+        preview.save(encoded, format="JPEG", quality=82)
         content.append({"type": "input_text", "text": f"Candidate {index}"})
         content.append({
             "type": "input_image",
             "image_url": f"data:image/jpeg;base64,{base64.b64encode(encoded.getvalue()).decode('ascii')}",
-            "detail": "low",
+            "detail": "high",
         })
     response = client.responses.create(
         model=HEADSHOT_MODEL,
-        max_output_tokens=30,
+        max_output_tokens=120,
         input=[{"role": "user", "content": content}],
     )
-    choice = _headshot_choice(response.output_text, len(candidates))
-    return candidates[choice - 1] if choice is not None else None
+    return _portrait_crop(response.output_text, candidates)
 
 
 def extract_cv_headshot(cv_path: str | Path, destination: str | Path, client: OpenAI | None = None) -> bool:
@@ -98,7 +166,7 @@ def extract_cv_headshot(cv_path: str | Path, destination: str | Path, client: Op
     existing saved headshot is never removed by this function.
     """
     try:
-        portrait = _choose_headshot(_candidate_images(cv_path), client or OpenAI())
+        portrait = _choose_headshot(_candidate_images(cv_path), client or OpenAI(timeout=60, max_retries=0))
         if portrait is None:
             return False
         target = Path(destination)
