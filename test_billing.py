@@ -1,13 +1,32 @@
 from __future__ import annotations
 
 import os
+import io
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import billing
 
 
 class BillingSafetyTest(unittest.TestCase):
+    def test_provider_key_errors_are_not_disclosed_to_customers(self) -> None:
+        configured = {
+            "STAGEVIVA_STRIPE_MODE": "live",
+            "STAGEVIVA_STRIPE_REQUESTS_ENABLED": "true",
+            "STRIPE_SECRET_KEY": "rk_live_fake_test_only",
+        }
+        failure = HTTPError(
+            "https://api.stripe.com/v1/checkout/sessions", 401, "Unauthorized", {},
+            io.BytesIO(b'{"error":{"message":"Expired API Key provided: rk_live_fake_test_only"}}'),
+        )
+        with patch.dict(os.environ, configured), patch.object(billing, "urlopen", side_effect=failure):
+            with self.assertRaises(billing.BillingProviderError) as caught:
+                billing._stripe_api_request("checkout/sessions", {})
+        self.assertEqual(str(caught.exception), "Payments are temporarily unavailable. Please try again later.")
+        self.assertTrue(caught.exception.__suppress_context__)
+        self.assertNotIn("rk_live", str(caught.exception))
+
     def test_checkout_uses_only_the_configured_plan_price(self) -> None:
         configured = {
             "STAGEVIVA_STRIPE_MODE": "test",

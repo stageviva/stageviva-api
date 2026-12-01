@@ -107,11 +107,11 @@ def _stripe_api_request(
         with urlopen(request, timeout=20) as response:
             result = json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
-        try:
-            detail = json.loads(error.read().decode("utf-8")).get("error", {}).get("message")
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            detail = None
-        raise BillingProviderError(str(detail or "Stripe rejected the request.")) from error
+        # Provider diagnostics can contain credential fragments. Keep them out
+        # of customer responses and logs; the HTTP status is enough to diagnose.
+        raise BillingProviderError(
+            "Payments are temporarily unavailable. Please try again later."
+        ) from None
     except (URLError, TimeoutError, json.JSONDecodeError) as error:
         raise BillingProviderError("Stripe could not be reached. Please try again.") from error
     if not isinstance(result, dict):

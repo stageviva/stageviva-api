@@ -63,7 +63,8 @@ class ExtractionIntegrityTest(unittest.TestCase):
             def fact(value, phrase):
                 return {"value": value, "evidence": [cite(phrase)], "confidence": "high"}
             raw = blank(OPPORTUNITY_SCHEMA)
-            raw["numeric_style_assessment"] = [{"style": "classical_ballet", "score": 77, "confidence": "moderate", "importance": "essential", "reason": "Strong classical foundation required", "evidence": [cite("strong foundation")]}]
+            if "numeric_style_assessment" in OPPORTUNITY_SCHEMA["properties"]:
+                raw["numeric_style_assessment"] = [{"style": "classical_ballet", "score": 77, "confidence": "moderate", "importance": "essential", "reason": "Strong classical foundation required", "evidence": [cite("strong foundation")]}]
             raw["identity"]["title"] = fact("Ballet company dancers", "is looking for dancers")
             if bad_title_reference:
                 raw["identity"]["title"]["evidence"] = ["[[S1:L99999]]"]

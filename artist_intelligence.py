@@ -12,7 +12,7 @@ from openai import OpenAI
 
 from ai_safety import reserve_ai_request
 from artist_schema import ARTIST_SCHEMA
-from style_assessment import INSTRUCTIONS as NUMERIC_STYLE_INSTRUCTIONS, take_assessment
+from style_assessment import INSTRUCTIONS as NUMERIC_STYLE_INSTRUCTIONS, ENABLED as NUMERIC_STYLE_ENABLED, take_assessment
 from artist_profile import normalise_profile
 
 
@@ -703,7 +703,7 @@ def analyse_artist(
     response = active_client.responses.create(
         model=ARTIST_ANALYSIS_MODEL,
         **_reasoning_options(),
-        max_output_tokens=4_500,
+        max_output_tokens=4_500 if NUMERIC_STYLE_ENABLED else 3_500,
         instructions=ANALYSIS_INSTRUCTIONS + NUMERIC_STYLE_INSTRUCTIONS,
         input=prompt,
         text={
@@ -795,7 +795,7 @@ def _audit_artist_dna(
     response = client.responses.create(
         model=ARTIST_ANALYSIS_MODEL,
         **_reasoning_options(),
-        max_output_tokens=4_500,
+        max_output_tokens=4_500 if NUMERIC_STYLE_ENABLED else 3_500,
         instructions=NUMERIC_STYLE_INSTRUCTIONS + """
 You are StageViva's Artist DNA quality-control pass.
 
@@ -948,7 +948,7 @@ def enrich_artist_dna(
             "the performer answers to fill gaps; never infer or invent missing facts. Recompute "
             "intelligence.missing_information and intelligence.questions_to_ask, removing questions "
             "that have been answered and keeping only concise questions that materially improve matching."
-            " Return numeric_style_assessment as an empty array: follow-up answers do not reassess technical ability."
+            + (" Return numeric_style_assessment as an empty array: follow-up answers do not reassess technical ability." if NUMERIC_STYLE_ENABLED else "")
         ),
         input=(
             "EXISTING ARTIST DNA:\n"

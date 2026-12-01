@@ -1,5 +1,5 @@
 """Strict Structured Outputs schema for StageViva Opportunity Intelligence."""
-from style_assessment import ASSESSMENT_SCHEMA
+from style_assessment import ASSESSMENT_FIELDS
 
 LEVELS = ["very_high", "high", "medium", "low", "unknown"]
 CONFIDENCE_LEVELS = LEVELS
@@ -54,7 +54,7 @@ DISCIPLINE_REQUIREMENT = _object({
 })
 
 OPPORTUNITY_SCHEMA = _object({
-    "numeric_style_assessment": ASSESSMENT_SCHEMA,
+    **ASSESSMENT_FIELDS,
     "identity": _object({
         "title": _field(STRING),
         "opportunity_type": _field(STRING),

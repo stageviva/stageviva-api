@@ -4,11 +4,13 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 from typing import Any
 
 VERSION = "style-100-v1"
 FIELD = "numeric_style_assessment"
+ENABLED = os.getenv("STAGEVIVA_NUMERIC_STYLE_ASSESSMENTS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 ROW_PROPERTIES = {
     "style": {"type": "string"},
     "score": {"type": ["integer", "null"], "minimum": 1, "maximum": 100},
@@ -20,6 +22,7 @@ ROW_PROPERTIES = {
 ASSESSMENT_SCHEMA = {"type": "array", "maxItems": 8, "items": {
     "type": "object", "properties": ROW_PROPERTIES, "required": list(ROW_PROPERTIES), "additionalProperties": False,
 }}
+ASSESSMENT_FIELDS = {FIELD: ASSESSMENT_SCHEMA} if ENABLED else {}
 INSTRUCTIONS = """
 PRIVATE NUMERIC STYLE ASSESSMENT (shadow mode, separate from existing low/medium/high fields):
 Return numeric_style_assessment with an individual integer from 1 through 100
@@ -46,7 +49,7 @@ For artists importance=not_applicable. Give brief reasoning (max240 characters)
 and1–3 exact short source quotations (max200 characters each), with confidence
 limited/moderate/strong. Unsupported score=null, confidence=unknown. Do not browse
 or claim that external sources were checked when they were not supplied.
-"""
+""" if ENABLED else ""
 
 
 def style_key(value: Any) -> str:

@@ -1,5 +1,5 @@
 """Strict Structured Outputs schema for StageViva Artist Intelligence."""
-from style_assessment import ASSESSMENT_SCHEMA
+from style_assessment import ASSESSMENT_FIELDS
 
 # ============================================================
 # SHARED VOCABULARY
@@ -282,7 +282,7 @@ ACHIEVEMENT_ITEM = _object({
 # ============================================================
 
 ARTIST_SCHEMA = _object({
-    "numeric_style_assessment": ASSESSMENT_SCHEMA,
+    **ASSESSMENT_FIELDS,
 
     # ========================================================
     # IDENTITY
