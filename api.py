@@ -32,7 +32,7 @@ from pwdlib import PasswordHash
 
 from artist_intelligence import analyse_artist, enrich_artist_dna
 import apple_billing
-from artist_profile import age_from_birth, known_age, normalise_gender, normalise_profile, experience_id
+from artist_profile import age_from_birth, known_age, normalise_gender, normalise_profile, experience_id, performer_skill_edits
 from ai_safety import AIRequestsDisabledError
 from billing import (
     BillingConfigurationError,
@@ -1047,6 +1047,8 @@ def _is_missing(value: Any) -> bool:
         return True
     if isinstance(value, str):
         return not value.strip() or value.strip().lower() in {"unknown", "not specified", "n/a"}
+    if isinstance(value, list):
+        return not any(not _is_missing(item) for item in value)
     return not bool(value)
 
 
@@ -1803,6 +1805,9 @@ def update_artist_dna(payload: ArtistDNAUpdateRequest, user: CurrentUser, storag
     if not payload.updates:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No profile changes supplied.")
     updated_dna = _deep_merge(artist["dna"], payload.updates)
+    for section, name_field in (("disciplines", "discipline"), ("capabilities", "capability")):
+        if section in payload.updates:
+            updated_dna[section] = performer_skill_edits(artist["dna"].get(section), payload.updates[section], name_field)
     supplied_identity = payload.updates.get("identity", {})
     if isinstance(supplied_identity, dict) and not _is_missing(supplied_identity.get("date_of_birth")) and _age_from_date_of_birth(supplied_identity["date_of_birth"]) is None:
         raise HTTPException(status_code=422, detail="Please enter a valid date of birth in the past.")

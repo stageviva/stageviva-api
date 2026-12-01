@@ -530,6 +530,10 @@ achievements when explicitly stated.
 
 Only populate preferences when they are explicitly stated in
 the supplied CV.
+When the CV explicitly names internships, apprenticeships, trainee positions,
+contracts or freelance work as desired work, retain those in
+preferences.contract_preferences as well as target_roles. Do not ask again
+about preferences already stated clearly. Never infer preferences from ability.
 
 Do not infer preferred countries, companies or roles simply
 from previous experience.

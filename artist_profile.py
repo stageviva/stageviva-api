@@ -68,6 +68,27 @@ def experience_id(entry: dict[str, Any]) -> str:
     return hashlib.sha256("|".join(str(v).strip().lower() for v in fields).encode()).hexdigest()[:16]
 
 
+def performer_skill_edits(existing: Any, submitted: Any, name_field: str) -> list[dict[str, Any]]:
+    """Edit style/skill membership without accepting performer-assigned assessments."""
+    def key(value: Any) -> str:
+        return re.sub(r"[\W_]+", " ", str(value or "").lower()).strip()
+    prior = {key(row.get(name_field)): row for row in (existing or []) if isinstance(row, dict)}
+    result, seen = [], set()
+    for row in submitted if isinstance(submitted, list) else []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get(name_field) or "").strip()[:120]
+        identifier = key(name)
+        if not identifier or identifier in seen:
+            continue
+        seen.add(identifier)
+        if identifier in prior:
+            result.append(copy.deepcopy(prior[identifier]))
+        else:
+            result.append({name_field: name, "level": "unknown", "evidence": [], "confidence": "unknown"})
+    return result
+
+
 def _experience_bucket(entry: dict[str, Any], bucket: str, schools: list[str], no_professional: bool) -> str:
     if entry.get("classification_confirmed") in {"professional", "student"}:
         return str(entry["classification_confirmed"])
@@ -96,6 +117,12 @@ def normalise_profile(artist: dict[str, Any], cv_text: str | None = None, today:
             result[section] = {}
     if not isinstance(result.get("training"), list):
         result["training"] = []
+    if not isinstance(result.get("preferences"), dict):
+        result["preferences"] = {}
+    preferences = result["preferences"]
+    if not any(str(value).strip().lower() not in {"", "unknown", "not specified", "n/a"} for value in (preferences.get("contract_preferences") or [])):
+        target_roles = preferences.get("target_roles") or []
+        preferences["contract_preferences"] = [role for role in target_roles if isinstance(role, str) and re.search(r"\b(apprentice\w*|trainee\w*|internship\w*|contract\w*|freelance|cruise|commercial|screen work)\b", role, re.I)]
     identity = result.setdefault("identity", {})
     identity["gender"] = normalise_gender(identity.get("gender"))
     if cv_text is not None:

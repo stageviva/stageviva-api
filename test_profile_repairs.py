@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 import api
-from artist_profile import normalise_profile, normalise_rights, age_from_birth, experience_id
+from artist_profile import normalise_profile, normalise_rights, age_from_birth, experience_id, performer_skill_edits
 from cv_headshot import _candidate_images, _portrait_crop, extract_cv_headshot
 from match_engine import _apply_requirement_guards
 from storage import StageVivaStorage
@@ -20,6 +20,18 @@ import test_cv_upload_safety as cv_tests
 
 
 class ProfileFactsTest(unittest.TestCase):
+    def test_stated_target_contracts_do_not_get_asked_again(self):
+        profile = normalise_profile({"preferences": {"contract_preferences": ["unknown"], "target_roles": ["Graduate apprenticeships", "Student internships"]}})
+        self.assertNotIn("contract_preferences", [q["id"] for q in api._matching_profile_questions(profile)])
+        self.assertTrue(api._is_missing(["unknown", "not specified"]))
+
+    def test_editing_style_names_never_changes_assessments(self):
+        assessed = {"discipline": "classical_ballet", "level": "high", "evidence": ["School and company evidence"], "confidence": "high"}
+        result = performer_skill_edits([assessed], [{"discipline": "Classical ballet", "level": "low"}, {"discipline": "Jazz", "level": "very_high"}, {"discipline": "jazz"}], "discipline")
+        self.assertEqual(result[0], assessed)
+        self.assertEqual(result[1]["level"], "unknown")
+        self.assertEqual(len(result), 2)
+
     def test_legacy_null_sections_and_negative_contract_are_safe(self):
         profile = normalise_profile({"identity": None, "eligibility": None, "career": None, "training": None})
         self.assertEqual(profile["career"]["professional_experience"], [])
@@ -93,6 +105,25 @@ class ProfileFactsTest(unittest.TestCase):
         artist = {"career": {"professional_experience": [{"organisation": "Dance College", "role": "Student dancer"}]}}
         result = _apply_requirement_guards(artist, {"requirements": {"experience": {"professional_experience_required": {"value": True}}}}, {"overall": {"match_score": 90}})
         self.assertEqual(result["overall"]["match_score"], 45)
+
+
+class ProfileEditingTest(unittest.TestCase):
+    setUp = cv_tests.CvUploadSafetyTest.setUp
+
+    def test_simple_edits_and_new_styles_keep_system_levels_private_from_editing(self):
+        storage = StageVivaStorage(self.database)
+        original = {"discipline": "classical_ballet", "level": "high", "evidence": ["Source evidence"], "confidence": "high"}
+        storage.upsert_artist_for_user(self.user_id, {"identity": {"name": "Test", "age": "21"}, "disciplines": [original]})
+        storage.close()
+        with patch.object(api, "match_artist_to_opportunity") as match:
+            response = self.client.patch("/me/artist-dna", headers=self.headers, json={"updates": {"identity": {"name": "Updated", "age": "22"}, "disciplines": [{"discipline": "Classical ballet", "level": "low"}, {"discipline": "Jazz", "level": "very_high"}]}})
+            self.assertEqual(response.status_code, 200, response.text)
+            match.assert_not_called()
+        profile = response.json()["artist_dna"]
+        self.assertEqual(profile["identity"]["name"], "Updated")
+        self.assertEqual(profile["identity"]["age"], "22")
+        self.assertEqual(profile["disciplines"][0], original)
+        self.assertEqual(profile["disciplines"][1]["level"], "unknown")
 
 
 class PortraitFormatTest(unittest.TestCase):
