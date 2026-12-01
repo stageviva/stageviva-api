@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from opportunity_discovery import DiscoveredOpportunity
 from opportunity_lifecycle import opportunity_deadline
 from artist_profile import normalise_profile
+from style_assessment import FIELD as NUMERIC_STYLE_FIELD, VERSION as NUMERIC_STYLE_VERSION, assessment_fingerprint, normalise_assessment
 
 
 def merge_opportunity_updates(opportunity: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
@@ -267,6 +268,10 @@ class StageVivaStorage:
             );
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS numeric_style_assessments (
+                kind TEXT NOT NULL, entity_id TEXT NOT NULL, assessment_json TEXT NOT NULL,
+                PRIMARY KEY (kind, entity_id)
             );
             CREATE TABLE IF NOT EXISTS source_runs (
                 id TEXT PRIMARY KEY, source_name TEXT NOT NULL, started_at TEXT NOT NULL,
@@ -830,6 +835,9 @@ class StageVivaStorage:
     def upsert_artist_for_user(self, user_id: str, artist: dict[str, Any]) -> str:
         """Store a user's Artist DNA without relying on their display name."""
         artist = normalise_profile(artist)
+        numeric_rows = artist.pop(NUMERIC_STYLE_FIELD, None)
+        if numeric_rows is not None:
+            self.save_numeric_assessment("artist", user_id, numeric_rows, artist, commit=False)
         name = str(artist.get("identity", {}).get("name") or "unknown artist")
         artist_id = _stable_id("artist", user_id)
         self.connection.execute("""
@@ -1085,6 +1093,7 @@ class StageVivaStorage:
         user = self.get_user(user_id)
         if not user:
             return None
+        self.connection.execute("DELETE FROM numeric_style_assessments WHERE kind='artist' AND entity_id=?", (user_id,))
         artist_id = str(user.get("artist_id") or "")
         self.connection.execute("DELETE FROM cv_analysis_jobs WHERE user_id = ?", (user_id,))
         self.connection.execute("DELETE FROM cv_upload_events WHERE user_id = ?", (user_id,))
@@ -1649,6 +1658,10 @@ class StageVivaStorage:
         instagram = (urlsplit(item.listing_url).hostname or "").lower() in {"instagram.com", "www.instagram.com", "m.instagram.com"}
         identity = item.listing_url.rstrip("/") if instagram else item.listing_url.rstrip("/").lower()
         opportunity_id = existing["id"] if existing else _stable_id("opportunity", identity)
+        opportunity = copy.deepcopy(opportunity)
+        numeric_rows = opportunity.pop(NUMERIC_STYLE_FIELD, None)
+        if numeric_rows is not None:
+            self.save_numeric_assessment("opportunity", opportunity_id, numeric_rows, opportunity, commit=False)
         now = _utc_now()
         self.connection.execute("""
             INSERT INTO opportunities (id, listing_url, title, source_name, source_url, category,
@@ -1664,6 +1677,31 @@ class StageVivaStorage:
               now, now, int(hidden_reason is None), hidden_reason))
         self.connection.commit()
         return str(self.connection.execute("SELECT id FROM opportunities WHERE listing_url=?", (item.listing_url,)).fetchone()[0])
+
+    def get_numeric_assessment(self, kind: str, entity_id: str, document: dict) -> dict:
+        row = self.connection.execute("SELECT assessment_json FROM numeric_style_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
+        if not row:
+            return {"mode": "shadow", "version": NUMERIC_STYLE_VERSION, "status": "not_assessed", "styles": [], "history": []}
+        result = json.loads(row[0])
+        result["status"] = "current" if result.get("input_signature") == assessment_fingerprint(document, kind) else "outdated"
+        return result
+
+    def save_numeric_assessment(self, kind: str, entity_id: str, rows: list, document: dict, actor: str = "ai", *, commit: bool = True) -> dict:
+        previous = self.get_numeric_assessment(kind, entity_id, document)
+        styles = normalise_assessment(rows)
+        if actor == "ai" and previous.get("actor", "ai") != "ai" and previous["status"] == "current":
+            result = {**previous, "ai_suggestion": styles}
+        else:
+            history = previous.get("history", [])
+            if previous["status"] != "not_assessed":
+                history = [*history, {key: previous.get(key) for key in ("styles", "actor", "assessed_at", "input_signature")}][-20:]
+            result = {"mode": "shadow", "version": NUMERIC_STYLE_VERSION, "styles": styles,
+                      "actor": actor, "assessed_at": _utc_now(), "input_signature": assessment_fingerprint(document, kind),
+                      "status": "current", "history": history}
+        self.connection.execute("INSERT INTO numeric_style_assessments (kind,entity_id,assessment_json) VALUES (?,?,?) ON CONFLICT(kind,entity_id) DO UPDATE SET assessment_json=excluded.assessment_json", (kind, entity_id, json.dumps(result, ensure_ascii=False)))
+        if commit:
+            self.connection.commit()
+        return result
 
     def upsert_match(self, artist_id: str, opportunity_id: str, match: dict[str, Any]) -> None:
         self.connection.execute("""

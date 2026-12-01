@@ -73,6 +73,10 @@ def supported_excerpt(excerpt: str, source_text: str) -> bool:
 def validate_shape(value, schema: dict) -> bool:
     """Validate the subset used by the strict extraction schema locally."""
     kind = schema["type"]
+    if isinstance(kind, list):
+        return any(validate_shape(value, {**schema, "type": option}) for option in kind)
+    if kind == "null":
+        return value is None
     if kind == "object":
         properties = schema["properties"]
         return (isinstance(value, dict) and value.keys() == properties.keys()

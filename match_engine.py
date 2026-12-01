@@ -940,12 +940,13 @@ def reapply_deterministic_match_guards(
 
 
 def match_input_signature(artist_dna: dict[str, Any], opportunity: dict[str, Any]) -> str:
+    artist_dna = {key: value for key, value in artist_dna.items() if key != "numeric_style_assessment"}
     inputs = ["competitiveness-v1", MATCHING_MODEL, artist_dna, _match_opportunity_input(opportunity)]
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def _match_opportunity_input(opportunity: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in complete_source_facts(opportunity).items() if key not in {"stageviva_review", "stageviva_admin", "source"}}
+    return {key: value for key, value in complete_source_facts(opportunity).items() if key not in {"stageviva_review", "stageviva_admin", "source", "numeric_style_assessment"}}
 
 
 def _assessment(artist: dict, opportunity: dict, result: dict) -> dict:
@@ -1058,6 +1059,7 @@ def match_artist_to_opportunity(
 
     load_dotenv()
     artist_dna = normalise_profile(artist_dna)
+    artist_dna.pop("numeric_style_assessment", None)
     preferences = artist_dna.get("preferences", {}) if isinstance(artist_dna, dict) else {}
     availability = preferences.get("availability", "unknown") if isinstance(preferences, dict) else "unknown"
     confirmed_at = preferences.get("availability_confirmed_at", "unknown") if isinstance(preferences, dict) else "unknown"

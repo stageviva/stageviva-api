@@ -18,6 +18,7 @@ from openai import OpenAI
 
 from ai_safety import reserve_ai_request
 from opportunity_schema import OPPORTUNITY_SCHEMA
+from style_assessment import INSTRUCTIONS as NUMERIC_STYLE_INSTRUCTIONS, take_assessment
 from opportunity_quality import (REVIEW, VALID, PATHWAY_LABELS, apply_source_evidence,
                                  safe_application_url, safe_official_website, supported_excerpt, valid_application_email, validate_shape)
 from opportunity_source_facts import complete_source_facts
@@ -967,7 +968,7 @@ def analyse_opportunity(
         client or OpenAI(timeout=40, max_retries=1)
     ).responses.create(
         model=OPPORTUNITY_ANALYSIS_MODEL,
-        instructions=ANALYSIS_INSTRUCTIONS + """
+        instructions=ANALYSIS_INSTRUCTIONS + NUMERIC_STYLE_INSTRUCTIONS + """
 
 Classify the actual outcome if selected. VALID_DANCER_OPPORTUNITY means the
 applicant performs as a dancer or joins a genuine performing company placement.
@@ -1126,7 +1127,7 @@ advertised job's facts. Never invent missing details to make a listing complete.
         opportunity = prepare_publication(complete_source_facts(opportunity, source_text))
         if opportunity["stageviva_review"].get("conflicts"):
             opportunity["stageviva_review"]["decision"] = REVIEW
-        return opportunity
+        return take_assessment(opportunity, source_text)
 
     except json.JSONDecodeError as error:
         raise RuntimeError(

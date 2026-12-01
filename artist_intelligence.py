@@ -12,6 +12,7 @@ from openai import OpenAI
 
 from ai_safety import reserve_ai_request
 from artist_schema import ARTIST_SCHEMA
+from style_assessment import INSTRUCTIONS as NUMERIC_STYLE_INSTRUCTIONS, take_assessment
 from artist_profile import normalise_profile
 
 
@@ -702,8 +703,8 @@ def analyse_artist(
     response = active_client.responses.create(
         model=ARTIST_ANALYSIS_MODEL,
         **_reasoning_options(),
-        max_output_tokens=3_500,
-        instructions=ANALYSIS_INSTRUCTIONS,
+        max_output_tokens=4_500,
+        instructions=ANALYSIS_INSTRUCTIONS + NUMERIC_STYLE_INSTRUCTIONS,
         input=prompt,
         text={
             "format": {
@@ -724,7 +725,7 @@ def analyse_artist(
         artist = _normalise_artist_disciplines(artist)
         artist = _supplement_explicit_performance_disciplines(artist, cv_text)
         artist = _cap_training_only_classical_ballet(artist)
-        return normalise_profile(_remove_appearance_from_nationality(artist), cv_text)
+        return take_assessment(normalise_profile(_remove_appearance_from_nationality(artist), cv_text), cv_text)
 
     except json.JSONDecodeError as error:
         raise ArtistAnalysisError(
@@ -794,8 +795,8 @@ def _audit_artist_dna(
     response = client.responses.create(
         model=ARTIST_ANALYSIS_MODEL,
         **_reasoning_options(),
-        max_output_tokens=3_500,
-        instructions="""
+        max_output_tokens=4_500,
+        instructions=NUMERIC_STYLE_INSTRUCTIONS + """
 You are StageViva's Artist DNA quality-control pass.
 
 Compare the draft Artist DNA with the source CV. Return a corrected COMPLETE
@@ -947,6 +948,7 @@ def enrich_artist_dna(
             "the performer answers to fill gaps; never infer or invent missing facts. Recompute "
             "intelligence.missing_information and intelligence.questions_to_ask, removing questions "
             "that have been answered and keeping only concise questions that materially improve matching."
+            " Return numeric_style_assessment as an empty array: follow-up answers do not reassess technical ability."
         ),
         input=(
             "EXISTING ARTIST DNA:\n"
@@ -964,7 +966,9 @@ def enrich_artist_dna(
         },
     )
     try:
-        return json.loads(response.output_text)
+        enriched = json.loads(response.output_text)
+        enriched.pop("numeric_style_assessment", None)
+        return enriched
     except json.JSONDecodeError as error:
         raise ArtistAnalysisError("OpenAI returned invalid structured output.") from error
 

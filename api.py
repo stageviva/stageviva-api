@@ -28,6 +28,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
+from typing import Literal
+from style_assessment import FIELD as NUMERIC_STYLE_FIELD, shadow_comparison
 from pwdlib import PasswordHash
 
 from artist_intelligence import analyse_artist, enrich_artist_dna
@@ -1156,6 +1158,7 @@ def _artist_dna_with_profile_questions(artist_dna: dict[str, Any]) -> dict[str, 
     important gaps into the short setup questions the product can ask.
     """
     enriched = normalise_profile(artist_dna)
+    enriched.pop(NUMERIC_STYLE_FIELD, None)
     intelligence = enriched.setdefault("intelligence", {})
     generated = _matching_profile_questions(enriched)
     intelligence["questions_to_ask"] = [item["question"] for item in generated]
@@ -1599,6 +1602,7 @@ def _cv_matching_retry_worker(stop: threading.Event) -> None:
 
 @app.put("/me/artist-dna")
 def save_artist_dna(payload: ArtistDNARequest, user: CurrentUser, storage: Storage) -> dict[str, Any]:
+    payload.artist_dna.pop(NUMERIC_STYLE_FIELD, None)
     return _store_artist_and_refresh_cached_guards(user["id"], payload.artist_dna, storage)
 
 
@@ -1804,6 +1808,7 @@ def update_artist_dna(payload: ArtistDNAUpdateRequest, user: CurrentUser, storag
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Artist DNA yet.")
     if not payload.updates:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No profile changes supplied.")
+    payload.updates.pop(NUMERIC_STYLE_FIELD, None)
     updated_dna = _deep_merge(artist["dna"], payload.updates)
     for section, name_field in (("disciplines", "discipline"), ("capabilities", "capability")):
         if section in payload.updates:
@@ -2315,6 +2320,66 @@ def admin_operations(admin: AdminUser, storage: Storage) -> dict[str, Any]:
             "daily_total_analysis_limit": os.getenv("STAGEVIVA_DAILY_TOTAL_ANALYSIS_LIMIT", "5"),
         },
     }
+
+
+class NumericStyleRow(BaseModel):
+    style: str = Field(min_length=1, max_length=80)
+    score: int | None = Field(default=None, ge=1, le=100, strict=True)
+    confidence: Literal["limited", "moderate", "strong", "unknown"]
+    importance: Literal["essential", "preferred", "not_applicable", "unknown"]
+    reason: str = Field(min_length=1, max_length=1000)
+    evidence: list[str] = Field(max_length=3)
+
+
+class NumericStyleUpdate(BaseModel):
+    styles: list[NumericStyleRow] = Field(max_length=8)
+
+
+class NumericStyleComparison(BaseModel):
+    user_id: str
+    opportunity_id: str
+
+
+def _numeric_assessment_document(kind: str, entity_id: str, storage: StageVivaStorage) -> dict:
+    if kind == "artist":
+        entity = storage.get_artist_for_user(entity_id)
+        document = entity["dna"] if entity else None
+    elif kind == "opportunity":
+        entity = storage.get_opportunity_for_admin(entity_id)
+        document = entity["opportunity"] if entity else None
+    else:
+        raise HTTPException(status_code=404, detail="Assessment type not found.")
+    if document is None:
+        raise HTTPException(status_code=404, detail="Profile or opportunity not found.")
+    return document
+
+
+@app.get("/admin/style-assessments/{kind}/{entity_id}")
+def admin_numeric_assessment(kind: str, entity_id: str, admin: AdminUser, storage: Storage) -> dict:
+    document = _numeric_assessment_document(kind, entity_id, storage)
+    return storage.get_numeric_assessment(kind, entity_id, document)
+
+
+@app.put("/admin/style-assessments/{kind}/{entity_id}")
+def admin_correct_numeric_assessment(kind: str, entity_id: str, payload: NumericStyleUpdate, admin: AdminUser, storage: Storage) -> dict:
+    document = _numeric_assessment_document(kind, entity_id, storage)
+    for row in payload.styles:
+        if not row.reason.strip() or not row.style.strip():
+            raise HTTPException(status_code=422, detail="Each style needs a name and a reason.")
+        if row.score is not None and (row.confidence == "unknown" or not any(quote.strip() for quote in row.evidence)):
+            raise HTTPException(status_code=422, detail="Each scored style needs evidence and a confidence level.")
+    return storage.save_numeric_assessment(kind, entity_id, [row.model_dump() for row in payload.styles], document, actor=admin["id"])
+
+
+@app.post("/admin/style-assessments/compare")
+def admin_compare_numeric_assessments(payload: NumericStyleComparison, admin: AdminUser, storage: Storage) -> dict:
+    artist = _numeric_assessment_document("artist", payload.user_id, storage)
+    opportunity = _numeric_assessment_document("opportunity", payload.opportunity_id, storage)
+    a = storage.get_numeric_assessment("artist", payload.user_id, artist)
+    o = storage.get_numeric_assessment("opportunity", payload.opportunity_id, opportunity)
+    result = shadow_comparison(a["styles"] if a["status"] == "current" else [], o["styles"] if o["status"] == "current" else [])
+    result.update(artist_status=a["status"], opportunity_status=o["status"])
+    return result
 
 
 @app.get("/admin/performers")
