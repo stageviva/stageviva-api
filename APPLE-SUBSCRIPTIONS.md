@@ -26,7 +26,7 @@ STAGEVIVA_APPLE_ALLOW_SANDBOX=true
 
 Sandbox must be accepted during TestFlight and App Review. Only genuine signed Apple Sandbox transactions are accepted; Xcode/local/unsigned data are rejected. The server checks bundle, environment, product, account token and original transaction before delivery, then fetches the CURRENT subscription status from Apple to prevent replaying old refunded purchases. Grace access requires Apple's signed grace expiry. Requests fail closed if configuration, signature or current provider state cannot be verified.
 
-Keep purchases disabled until keys, product, notifications and signed build are ready for sandbox tests. GET /me/billing/apple returns availability without returning keys. It does not prove StoreKit has loaded the product or that a real purchase passed.
+Keep purchases disabled until keys, product, notifications and signed build are ready for sandbox tests. GET /me/billing/apple returns availability without returning keys. It does not prove StoreKit has loaded the product or that a real purchase passed. Signed server notifications are verified independently of this purchase-screen switch: pausing new purchases must not discard existing renewals/refunds or block a signed TEST notification. Credentials, signature, environment and account checks still apply.
 
 Configure BOTH production and sandbox App Store Server Notifications URLs, V2:
 

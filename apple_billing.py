@@ -43,10 +43,15 @@ def enabled() -> bool:
     return os.getenv("STAGEVIVA_APPLE_PURCHASES_ENABLED", "false").lower() == "true"
 
 
-def configured() -> bool:
-    return enabled() and ROOT_PATH.is_file() and all(os.getenv(name, "").strip() for name in (
+def server_configured() -> bool:
+    """Credentials are independent of whether new purchases are offered."""
+    return ROOT_PATH.is_file() and all(os.getenv(name, "").strip() for name in (
         "APPLE_IAP_KEY_ID", "APPLE_IAP_ISSUER_ID", "APPLE_IAP_PRIVATE_KEY_PATH",
     )) and Path(os.getenv("APPLE_IAP_PRIVATE_KEY_PATH", "")).is_file()
+
+
+def configured() -> bool:
+    return enabled() and server_configured()
 
 
 @lru_cache(maxsize=2)
@@ -54,8 +59,8 @@ def _verifier(environment: Environment) -> SignedDataVerifier:
     return SignedDataVerifier([ROOT_PATH.read_bytes()], True, environment, BUNDLE_ID, APP_ID)
 
 
-def _verify(signed: str, method: str) -> tuple[Any, Environment]:
-    if not configured():
+def _verify(signed: str, method: str, *, require_purchases_enabled: bool = True) -> tuple[Any, Environment]:
+    if not (configured() if require_purchases_enabled else server_configured()):
         raise AppleConfigurationError("Apple subscriptions are not configured yet.")
     environments = [Environment.PRODUCTION]
     if os.getenv("STAGEVIVA_APPLE_ALLOW_SANDBOX", "false").lower() == "true":
@@ -132,7 +137,9 @@ def verify_purchase(signed: str, user_id: str) -> dict[str, Any]:
 
 
 def verify_notification(signed: str) -> tuple[str, dict[str, Any] | None]:
-    notification, environment = _verify(signed, "verify_and_decode_notification")
+    # Pausing the purchase screen must not pause existing renewal/refund
+    # processing. This also permits genuine signed TEST events before launch.
+    notification, environment = _verify(signed, "verify_and_decode_notification", require_purchases_enabled=False)
     event_id = str(notification.notificationUUID or "")
     if not event_id:
         raise AppleVerificationError("Apple notification identifier is missing.")

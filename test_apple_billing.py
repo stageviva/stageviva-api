@@ -39,6 +39,25 @@ class AppleVerificationTest(unittest.TestCase):
                 apple.verify_purchase("fake", "one")
         client.assert_not_called()
 
+    def test_signed_test_notification_is_accepted_without_enabling_purchases(self):
+        verifier = Mock()
+        verifier.verify_and_decode_notification.return_value = Obj(notificationUUID="test-event", notificationType="TEST")
+        with patch.dict(os.environ, {"STAGEVIVA_APPLE_PURCHASES_ENABLED": "false"}), \
+             patch.object(apple, "server_configured", return_value=True), \
+             patch.object(apple, "_verifier", return_value=verifier), \
+             patch.object(apple, "_client") as client:
+            self.assertEqual(apple.verify_notification("signed-test"), ("test-event", None))
+            self.assertFalse(apple.configured())
+            with self.assertRaises(apple.AppleConfigurationError):
+                apple.verify_purchase("signed-test", "one")
+        client.assert_not_called()
+
+    def test_unsigned_notification_cannot_bypass_verification_when_checkout_is_paused(self):
+        with patch.dict(os.environ, {"STAGEVIVA_APPLE_PURCHASES_ENABLED": "false", "STAGEVIVA_APPLE_ALLOW_SANDBOX": "false"}), \
+             patch.object(apple, "server_configured", return_value=True):
+            with self.assertRaises(apple.AppleVerificationError):
+                apple.verify_notification("not-an-apple-signed-notification")
+
     def test_unsigned_or_malformed_transaction_is_rejected(self):
         with patch.object(apple, "configured", return_value=True), patch.dict(os.environ, {"STAGEVIVA_APPLE_ALLOW_SANDBOX": "false"}):
             with self.assertRaises(apple.AppleVerificationError):
