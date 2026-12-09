@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+from applicant_eligibility import apply_us_applicant_guard
 import hashlib
 import json
 import os
@@ -1013,7 +1014,7 @@ def _assessment(artist: dict, opportunity: dict, result: dict) -> dict:
         "confidence": confidence, "model_overall": model_overall,
         "input_signature": prior.get("input_signature"),
     }
-    return result
+    return apply_us_applicant_guard(artist, opportunity, result)
 
 
 # ============================================================

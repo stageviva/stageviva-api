@@ -53,7 +53,8 @@ from billing import (
     subscription_details,
     verify_webhook,
 )
-from cv_headshot import extract_cv_headshot
+from cv_headshot import extract_cv_headshot, extracted_headshot_preview
+from applicant_eligibility import apply_us_applicant_guard
 from catalogue_seed import seed_catalogue_if_empty
 from database_backups import create_database_backup, list_database_backups
 from match_engine import _apply_location_and_work_rights_guard, match_input_signature, reapply_deterministic_match_guards
@@ -400,9 +401,20 @@ def _released_match_ids(user: dict[str, Any], storage: StageVivaStorage, matches
     if _is_immediate_access_user(user):
         return {str(item["opportunity_id"]) for item in matches}
     job = storage.get_cv_analysis(user["id"])
+    candidates = [item for item in matches
+                  if _is_actionable_match(item["match"])
+                  and item["match"].get("stageviva_assessment", {}).get("confidence") != "insufficient"
+                  and isinstance(item["match"].get("overall", {}).get("match_score"), (int, float))
+                  and not isinstance(item["match"]["overall"]["match_score"], bool)
+                  and 0 <= item["match"]["overall"]["match_score"] <= 100
+                  and is_current_opportunity(item["opportunity"])
+                  and not is_school_or_training_opportunity(item["opportunity"])
+                  and not is_non_performer_opportunity(item["opportunity"])]
+    candidates.sort(key=lambda item: item["match"]["overall"]["match_score"], reverse=True)
     return storage.weekly_released_match_ids(
-        user["id"], _weekly_release_start(), [str(item["opportunity_id"]) for item in matches],
+        user["id"], _weekly_release_start(), [str(item["opportunity_id"]) for item in candidates],
         finalize=not job or job["status"] not in {"processing", "matching"},
+        repair=True,
     )
 
 
@@ -433,10 +445,14 @@ def _present_matches_for_user(
     presented = matches_for_filters(matches, track=track, categories=categories)
     if _is_immediate_access_user(user):
         return presented
-    return [
+    result = [
         item if str(item["opportunity_id"]) in released else _locked_match_payload(item)
         for item in presented
     ]
+    # Keep the weekly free selection ahead of teasers, including when a new
+    # Premium opportunity ranks higher after this week's selection was saved.
+    result.sort(key=lambda item: item.get("locked") is True)
+    return result
 
 
 def _generic_basic_notification(item: dict[str, Any]) -> dict[str, Any]:
@@ -1290,6 +1306,8 @@ def _is_actionable_match(match: dict[str, Any]) -> bool:
     prevents gender-specific roles from producing the misleading "Why this
     suits you" presentation, alerts, or push notifications seen in beta.
     """
+    if match.get("applicant_access") == "unconfirmed":
+        return False
     overall = match.get("overall", {}) if isinstance(match, dict) else {}
     if overall.get("recommendation") == "not_recommended":
         return False
@@ -1317,9 +1335,18 @@ def _apply_current_location_guards(
             guarded = reapply_deterministic_match_guards(artist["dna"], item["opportunity"], item["match"])
         else:
             guarded = _apply_location_and_work_rights_guard(artist["dna"], item["opportunity"], item["match"])
+        guarded.pop("applicant_access", None)
+        guarded = apply_us_applicant_guard(artist["dna"], complete_source_facts(item["opportunity"]), guarded)
         item["match"] = guarded
         if json.dumps(guarded, ensure_ascii=False, sort_keys=True) != original:
             storage.upsert_match(artist["id"], item["opportunity_id"], guarded)
+    matches = [item for item in matches if item["match"].get("applicant_access") != "unconfirmed"]
+    # Guards can lower cached scores; sort AFTER applying them.
+    matches.sort(key=lambda item: (
+        item["match"].get("stageviva_assessment", {}).get("confidence") != "insufficient",
+        float(item["match"].get("overall", {}).get("match_score") or 0),
+        item["updated_at"],
+    ), reverse=True)
     return matches
 
 
@@ -1607,11 +1634,18 @@ def save_artist_dna(payload: ArtistDNARequest, user: CurrentUser, storage: Stora
 
 
 @app.get("/me/headshot")
-def get_headshot(user: CurrentUser) -> FileResponse:
+def get_headshot(user: CurrentUser) -> Response:
     """Return the signed-in performer's chosen or CV-extracted headshot."""
     headshot = _available_headshot_path(user["id"])
     if not headshot:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No headshot is available yet.")
+    if headshot == _headshot_path(user["id"]):
+        try:
+            preview = extracted_headshot_preview(headshot)
+            if preview:
+                return Response(preview, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+        except (OSError, ValueError):
+            pass  # A display cleanup must not make a saved photo unavailable.
     return FileResponse(
         headshot,
         media_type=mimetypes.guess_type(headshot.name)[0] or "application/octet-stream",

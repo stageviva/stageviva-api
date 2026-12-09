@@ -26,6 +26,45 @@ HEADSHOT_MODEL = os.getenv("STAGEVIVA_HEADSHOT_MODEL", "gpt-4o-mini")
 MAX_CANDIDATES = 6
 
 
+def trim_document_margins(image):
+    """Remove substantial near-white page padding without enlarging a photo.
+
+    Keep a small breathing margin. This deterministic cleanup also works for
+    saved extractions, without another vision request or changing originals.
+    """
+    from PIL import Image, ImageChops
+    rgb = image.convert("RGB")
+    difference = ImageChops.difference(rgb, Image.new("RGB", rgb.size, "white"))
+    mask = difference.convert("L").point(lambda value: 255 if value > 28 else 0)
+    box = mask.getbbox()
+    if not box:
+        return rgb
+    left, top, right, bottom = box
+    significant = (left > rgb.width * .08 or top > rgb.height * .08
+                   or rgb.width - right > rgb.width * .08 or rgb.height - bottom > rgb.height * .08)
+    if not significant or min(right-left, bottom-top) < 80:
+        return rgb
+    # Refuse tiny islands such as document text or logos in a mostly empty crop.
+    if (right-left) * (bottom-top) < rgb.width * rgb.height * .35:
+        return rgb
+    pad = max(2, round(min(right-left, bottom-top) * .025))
+    box = (max(0, left-pad), max(0, top-pad), min(rgb.width, right+pad), min(rgb.height, bottom+pad))
+    return rgb.crop(box)
+
+
+def extracted_headshot_preview(path):
+    """Clean only the display copy; never modify a performer's saved original."""
+    from PIL import Image
+    with Image.open(path) as image:
+        if image.width * image.height > 40_000_000:
+            return None
+        preview = trim_document_margins(image)
+        preview.thumbnail((1000, 1400))
+        output = io.BytesIO()
+        preview.save(output, "JPEG", quality=90)
+        return output.getvalue()
+
+
 def _headshot_choice(response_text: str, candidate_count: int) -> int | None:
     """Read the intentionally tiny vision response without trusting prose."""
     matched = re.search(r"HEADSHOT\s*:\s*(\d+)", str(response_text or ""), re.IGNORECASE)
@@ -115,7 +154,7 @@ def _portrait_crop(response_text: str, candidates: list[Any]) -> Any | None:
         crop = image.crop((round(x1 * image.width / 1000), round(y1 * image.height / 1000), round(x2 * image.width / 1000), round(y2 * image.height / 1000)))
         if min(crop.size) < 80 or not 0.45 <= crop.width / crop.height <= 1.8:
             return None
-        return crop
+        return trim_document_margins(crop)
     except (ValueError, TypeError, KeyError, IndexError):
         return None
 

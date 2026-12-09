@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 from opportunity_discovery import DiscoveredOpportunity
 from opportunity_lifecycle import opportunity_deadline
 from artist_profile import normalise_profile
+from applicant_eligibility import apply_us_applicant_guard
+from opportunity_source_facts import complete_source_facts
 from style_assessment import FIELD as NUMERIC_STYLE_FIELD, VERSION as NUMERIC_STYLE_VERSION, assessment_fingerprint, normalise_assessment
 
 
@@ -1446,6 +1448,7 @@ class StageVivaStorage:
 
     def weekly_released_match_ids(
         self, user_id: str, week_start: str, candidate_ids: list[str], *, limit: int = 3, finalize: bool = True,
+        repair: bool = False,
     ) -> set[str]:
         """Freeze a Basic member's three weekly matches on their first visit that week."""
         row = self.connection.execute("""
@@ -1453,7 +1456,20 @@ class StageVivaStorage:
             WHERE user_id = ? AND week_start = ?
         """, (user_id, week_start)).fetchone()
         if row:
-            return {str(value) for value in json.loads(row["opportunity_ids_json"])}
+            saved = [str(value) for value in json.loads(row["opportunity_ids_json"])]
+            if repair and finalize:
+                # Preserve valid weekly access, replacing only missing,
+                # ineligible or unscored slots with the strongest candidates.
+                valid = set(candidate_ids)
+                repaired = list(dict.fromkeys([value for value in saved if value in valid] + candidate_ids))[:limit]
+                if repaired != saved:
+                    self.connection.execute("""
+                        UPDATE weekly_match_releases SET opportunity_ids_json = ?
+                        WHERE user_id = ? AND week_start = ?
+                    """, (json.dumps(repaired), user_id, week_start))
+                    self.connection.commit()
+                return set(repaired)
+            return set(saved)
         if not finalize:
             return set()
         ids = list(dict.fromkeys(candidate_ids))[:limit]
@@ -1467,6 +1483,25 @@ class StageVivaStorage:
             WHERE user_id = ? AND week_start = ?
         """, (user_id, week_start)).fetchone()
         return {str(value) for value in json.loads(stored["opportunity_ids_json"])} if stored else set(ids)
+
+    def _notification_applicant_allowed(self, notification_id: str) -> bool:
+        """Recheck old queued alerts against current requirements and profile.
+
+        This performs no AI calls and never modifies a delivery preference.
+        """
+        row = self.connection.execute("""
+            SELECT artists.dna_json, opportunities.opportunity_json
+            FROM notification_outbox
+            JOIN artists ON artists.id = notification_outbox.artist_id
+            JOIN opportunities ON opportunities.id = notification_outbox.opportunity_id
+            WHERE notification_outbox.id = ?
+        """, (notification_id,)).fetchone()
+        if not row:
+            return False
+        guarded = apply_us_applicant_guard(
+            json.loads(row["dna_json"]), complete_source_facts(json.loads(row["opportunity_json"])), {},
+        )
+        return guarded.get("applicant_access") != "unconfirmed"
 
     def list_notifications_for_user(self, user_id: str) -> list[dict[str, Any]]:
         preferences = self.connection.execute(
@@ -1483,7 +1518,8 @@ class StageVivaStorage:
             JOIN opportunities ON opportunities.id = notification_outbox.opportunity_id
             WHERE users.id = ? ORDER BY notification_outbox.created_at DESC
         """, (user_id,)).fetchall()
-        return [{**dict(row), "match": json.loads(row["match_json"])} for row in rows]
+        return [{**dict(row), "match": json.loads(row["match_json"])} for row in rows
+                if self._notification_applicant_allowed(row["id"])]
 
     def pending_email_notifications(self, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.connection.execute("""
@@ -1495,7 +1531,8 @@ class StageVivaStorage:
             WHERE users.email_notifications = 1 AND notification_outbox.email_sent_at IS NULL
             ORDER BY notification_outbox.created_at ASC LIMIT ?
         """, (limit,)).fetchall()
-        return [{**dict(row), "match": json.loads(row["match_json"])} for row in rows]
+        return [{**dict(row), "match": json.loads(row["match_json"])} for row in rows
+                if self._notification_applicant_allowed(row["id"])]
 
     def mark_notification_email_sent(self, notification_id: str) -> None:
         self.connection.execute("""
@@ -1591,7 +1628,8 @@ class StageVivaStorage:
             ORDER BY notification_outbox.created_at ASC LIMIT ?
         """, (limit,)).fetchall()
         return [{**dict(row), "match": json.loads(row["match_json"]),
-                 "subscription": json.loads(row["subscription_json"])} for row in rows]
+                 "subscription": json.loads(row["subscription_json"])} for row in rows
+                if self._notification_applicant_allowed(row["notification_id"])]
 
     def pending_native_push_notifications(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self.connection.execute("""
@@ -1609,7 +1647,8 @@ class StageVivaStorage:
               AND notification_outbox.created_at >= native_push_tokens.created_at
             ORDER BY notification_outbox.created_at ASC LIMIT ?
         """, (limit,)).fetchall()
-        return [{**dict(row), "match": json.loads(row["match_json"])} for row in rows]
+        return [{**dict(row), "match": json.loads(row["match_json"])} for row in rows
+                if self._notification_applicant_allowed(row["notification_id"])]
 
     def mark_push_delivered(self, notification_id: str, subscription_id: str) -> None:
         self.connection.execute("""

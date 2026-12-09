@@ -11,6 +11,7 @@ from datetime import datetime
 from dateutil import parser
 
 from opportunity_quality import value_at
+from applicant_eligibility import us_restriction
 
 MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
 DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}(?:st|nd|rd|th)?\s+{MONTH}\s*,?\s*20\d{{2}}|{MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\s*,?\s*20\d{{2}})"
@@ -27,8 +28,39 @@ def known(value):
     return str(value or "").strip().casefold() not in {"", "unknown", "not specified", "n/a"}
 
 
+# Deliberately conservative: cities such as London, Birmingham and Paris have
+# common namesakes. Do not turn a guessed country into a visa requirement.
+_CITY_COUNTRIES = {
+    "prague": "Czech Republic", "praha": "Czech Republic",
+    "rotterdam": "Netherlands", "amsterdam": "Netherlands",
+    "svendborg": "Denmark", "copenhagen": "Denmark", "københavn": "Denmark",
+    "helsinki": "Finland", "reykjavik": "Iceland", "reykjavík": "Iceland",
+    "budapest": "Hungary", "bratislava": "Slovakia", "ljubljana": "Slovenia",
+    "zagreb": "Croatia", "vilnius": "Lithuania", "tallinn": "Estonia",
+    "warsaw": "Poland", "warszawa": "Poland", "wrocław": "Poland",
+    "gothenburg": "Sweden", "göteborg": "Sweden", "antwerp": "Belgium",
+    "barcelona": "Spain", "lisbon": "Portugal", "lisboa": "Portugal",
+}
+
+
+def complete_location(opportunity: dict) -> dict:
+    city = value_at(opportunity, "location", "city")
+    if known(value_at(opportunity, "location", "country")):
+        return opportunity
+    country = _CITY_COUNTRIES.get(" ".join(str(city or "").split()).casefold())
+    if not country:
+        return opportunity
+    result = copy.deepcopy(opportunity)
+    result.setdefault("location", {})["country"] = {
+        "value": country, "confidence": "medium", "evidence": [],
+        "assessment_basis": "geographic_inference_from_city",
+    }
+    return result
+
+
 def complete_source_facts(opportunity: dict, text: str | None = None) -> dict:
     """Return a copy; persisted records and editorial changes are never rewritten."""
+    opportunity = complete_location(opportunity)
     if text is None:
         sources = opportunity.get("stageviva_review", {}).get("sources", [])
         text = "\n\n".join(str(source.get("text", "")) for source in sources if isinstance(source, dict))
@@ -51,6 +83,15 @@ def complete_source_facts(opportunity: dict, text: str | None = None) -> dict:
     if len(dates) > 1:
         conflicts.append("Retained sources state different application deadlines.")
     flat = " ".join(text.split())
+    # Recover explicit restrictions retained in older screenshot imports too.
+    # Do not overwrite an administrator's existing requirement.
+    if not known(value_at(result, "requirements", "work_rights_or_visa")):
+        restricted = [sentence.strip() for sentence in re.split(r"[\n;!?]|(?<=[a-z])\.\s+", text)
+                      if us_restriction(sentence)]
+        if restricted:
+            result.setdefault("requirements", {})["work_rights_or_visa"] = {
+                "value": "; ".join(restricted), "evidence": restricted, "confidence": "high",
+            }
     ranges = {}
     for match in CONTRACT_RANGE.finditer(flat):
         try:

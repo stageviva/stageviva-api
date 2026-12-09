@@ -1,12 +1,16 @@
 # StageViva Apple subscriptions
 
-Product observed in App Store Connect on 27 November 2026:
+Product and build status checked on 8 December 2026:
 
 - App: 6812465881, bundle com.stageviva.app
 - Subscription group: StageViva Membership, 22413612
 - Product: StageViva Premium, stageviva.premium.monthly, Apple ID 6816198694
 - Duration: one month, auto-renewable. Existing UK web reference price £7.99/month.
-- Last observed state: Prepare for Submission; 0/175 countries selected. Normal price not yet confirmed. Existing English UK display name/description and a review screenshot exist; screenshot must be checked against the replacement build.
+- Monthly subscription remains unsubmitted. Normal UK price is £7.99; existing euro-storefront price is €9.99. Availability for all 175 storefronts and the group's English UK display name were saved. Existing review screenshot must still be checked against the replacement paywall.
+- Build 1.0 (9), commit 609dd27, is approved in TestFlight and associated with StageViva BETA. This is not App Store approval. Codemagic's post-processing screen can lag behind Apple's actual TestFlight state.
+- Apple key settings were deployed on Render. Purchases remain disabled (`STAGEVIVA_APPLE_PURCHASES_ENABLED=false`); Sandbox acceptance is configured. No genuine Sandbox purchase/restore has been completed.
+- Both fiscal forms show Active. Banking and the Paid Apps agreement were still processing at the last check. Their final active status needs verification.
+- Production and Sandbox notification URLs were both still unset in App Store Connect. Do not claim renewal notifications have been tested.
 
 ## Server setup
 
@@ -34,10 +38,10 @@ This matches the configured VITE_STAGEVIVA_API_URL. Request an Apple test notifi
 
 ## App Store settings to finish
 
-1. Confirm normal pricing (not Introductory/Promotional/Retention Offers), with the UK price £7.99/month; verify other storefront prices.
-2. Select availability to match intended app markets. Current 0 countries prevents sale.
-3. Keep Family Sharing off. Turn off streamlined purchasing and multiseat purchasing for this release: purchase linking requires the account token supplied by the signed-in app; business seats/tokenless purchases are not implemented.
-4. Complete subscription group localization. Validate product localization, auto-renew duration and screenshot of the real replacement paywall. Do not create duplicate products.
+1. Pricing and 175-storefront availability are saved. Do not add an introductory offer or duplicate product to fix base pricing.
+2. Verify the Paid Apps agreement and bank account finish processing.
+3. Keep Family Sharing off; business seats/tokenless purchases are not implemented. Review multiseat settings. Do not blindly disable streamlined purchasing: Apple's setting has approved-binary PurchaseIntent requirements; no promoted, win-back or contingent offers were configured.
+4. Group localization is saved. Validate product localization, auto-renew duration and screenshot of the real replacement paywall.
 5. Submit the first subscription with the replacement app version/build. Merely saving the product does not submit it.
 6. Provide an App Review performer account whose Apple sandbox subscription has expired, with Basic access (no manual Premium grant), so reviewers can reach the Subscribe and Restore buttons. Enter credentials only in App Review Information, not source or chat. Record an actual sandbox expiry before claiming this is tested.
 
@@ -53,3 +57,5 @@ This matches the configured VITE_STAGEVIVA_API_URL. Request an Apple test notifi
 Required device tests before submitting: camera allow/deny/cancel/take photo on supported iPad/iPhone; native sign-in callback; real Sandbox product load, subscribe, restore/reinstall, expired subscription repurchase, cancellation, deferred purchase, renewal, refund/revocation, offline delivery/relaunch and existing web-paid account preventing duplicate subscription.
 
 Local automated tests do not replace the signed build, Apple sandbox transactions or actual iPad camera test. No real charge should be made to test this release.
+
+An unreleased app can receive HTTP 401 from the production App Store Server API even with a valid key. Apple Commerce engineering confirms production API access is unavailable until production release: https://developer.apple.com/forums/thread/806452. The existing key authenticated against Sandbox. Do not replace the key or add a blind production-to-Sandbox retry solely because of that response.

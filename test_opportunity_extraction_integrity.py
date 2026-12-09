@@ -6,6 +6,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import date
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -16,6 +17,7 @@ from opportunity_publication import prepare_publication, publication_reason
 from opportunity_quality import VALID, application_pathway, apply_source_evidence
 from opportunity_screenshots import read_screenshot, screenshot_regions
 from opportunity_source_facts import complete_source_facts
+from opportunity_lifecycle import is_current_opportunity
 from test_opportunity_overhaul import blank
 from opportunity_schema import OPPORTUNITY_SCHEMA
 from test_opportunity_imports import ready
@@ -97,7 +99,9 @@ class ExtractionIntegrityTest(unittest.TestCase):
         self.assertEqual(result["requirements"]["discipline_requirements"]["contemporary"]["required_level"], "high")
         self.assertEqual(result["requirements"]["styles"]["value"], ["Classical ballet", "Contemporary"])
         self.assertEqual(application_pathway(result)["target"], "https://forms.example.org/company-2027")
-        self.assertIsNone(publication_reason(result))
+        # This fixture tests extraction in November, before its fixed deadline.
+        with patch("opportunity_publication.is_current_opportunity", side_effect=lambda item: is_current_opportunity(item, today=date(2026, 11, 18))):
+            self.assertIsNone(publication_reason(result))
 
     def test_invented_citation_is_rejected_and_diagnosable(self):
         result = self.extract(bad_title_reference=True)

@@ -651,6 +651,13 @@ Extract:
 - remote application status
 
 Only use information supported by the supplied page.
+When a named city unambiguously identifies its country in context, complete
+the country rather than writing unknown. Do not guess between namesake cities,
+and keep company headquarters separate from the audition or contract location.
+Preserve explicit applicant restrictions verbatim in requirements.work_rights_or_visa,
+including US applicants only, citizenship, residency, work authorization and
+whether sponsorship is available. These are different requirements: do not
+replace a citizenship requirement with work permission or a location alone.
 
 ============================================================
 14. CONTRACT AND COMPENSATION
