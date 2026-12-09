@@ -121,6 +121,16 @@ class ApplicantGuardTest(unittest.TestCase):
 
 
 class LocationAndPortraitTest(unittest.TestCase):
+    def test_home_insights_do_not_repeat_missing_details_already_completed(self):
+        artist = {"identity": {"name": "Test", "age": "28", "location": "Leeds, UK"},
+                  "preferences": {"contract_preferences": ["Company contracts"]},
+                  "intelligence": {"missing_information": ["age or date of birth", "current location", "preferred contract types", "showreel evidence"]}}
+        messages = [item["message"] for item in api._cv_insights(artist)]
+        self.assertNotIn("Age or date of birth", messages)
+        self.assertNotIn("Current location", messages)
+        self.assertNotIn("Preferred contract types", messages)
+        self.assertIn("Showreel evidence", messages)
+
     def test_known_city_completes_country_for_old_records_without_source_text(self):
         original = {"location": {"city": {"value": "Prague"}, "country": {"value": "Unknown"}}}
         self.assertEqual(complete_source_facts(original)["location"]["country"]["value"], "Czech Republic")

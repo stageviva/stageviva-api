@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import hmac
 import logging
@@ -986,10 +987,26 @@ def _cv_insights(artist_dna: dict[str, Any]) -> list[dict[str, str]]:
             insights.append({"area": area, "message": message, "action": action})
 
     intelligence = artist_dna.get("intelligence", {})
+    pending_fields = {question["id"] for question in _matching_profile_questions(artist_dna)}
+    missing_field_labels = (
+        (r"\bage\b|date of birth|birthday", "date_of_birth"),
+        (r"\b(?:current )?location\b|based in", "current_location"),
+        (r"\bcontract (?:types|preferences)\b", "contract_preferences"),
+        (r"\bnationality\b|\bcitizenship\b", "nationality"),
+        (r"\bgender\b", "gender"),
+        (r"\bwork rights\b|\bvisa status\b", "work_rights"),
+        (r"\bavailability\b", "availability"),
+        (r"\brelocation\b", "relocation"),
+    )
     for missing in intelligence.get("missing_information", []) if isinstance(intelligence, dict) else []:
         text = str(missing).strip()
+        # Model notes describe the CV at extraction time. A later profile
+        # answer must remove that old prompt without another paid analysis.
+        recognised = [key for pattern, key in missing_field_labels if re.search(pattern, text, re.I)]
+        if recognised and all(key not in pending_fields for key in recognised):
+            continue
         if text:
-            add("CV evidence", text, "Add this to your performer profile if you can evidence it.")
+            add("CV evidence", text[0].upper() + text[1:], "Add this to your performer profile if you can evidence it.")
     physical = artist_dna.get("physical", {})
     if not isinstance(physical, dict) or not physical.get("headshot_available"):
         add("Headshot", "No professional headshot is available yet.", "Add a clear professional headshot.")
