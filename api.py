@@ -729,7 +729,7 @@ def health() -> dict[str, str]:
 
 
 @app.get("/sources")
-def source_status(storage: Storage) -> dict[str, Any]:
+def source_status(admin: AdminUser, storage: Storage) -> dict[str, Any]:
     return {
         "sources": [{
             "name": source.name, "category": source.category, "priority": source.priority,
@@ -741,6 +741,8 @@ def source_status(storage: Storage) -> dict[str, Any]:
 
 @app.post("/auth/register", status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, storage: Storage) -> dict[str, Any]:
+    if _lovable_auth_enabled():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Create your account through the StageViva website or app.")
     try:
         user = storage.create_user(payload.email, password_hasher.hash(payload.password), payload.display_name)
     except ValueError as error:
@@ -750,6 +752,8 @@ def register(payload: RegisterRequest, storage: Storage) -> dict[str, Any]:
 
 @app.post("/auth/login")
 def login(payload: LoginRequest, storage: Storage) -> dict[str, Any]:
+    if _lovable_auth_enabled():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sign in through the StageViva website or app.")
     user = storage.get_user_by_email(payload.email)
     if not user or not password_hasher.verify(payload.password, user["password_hash"]):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
@@ -1672,7 +1676,7 @@ def get_headshot(user: CurrentUser) -> Response:
 
 
 def _headshot_recovery_marker(user_id: str) -> Path:
-    return UPLOADS_DIR / user_id / ".headshot_recovery_v2"
+    return UPLOADS_DIR / user_id / ".headshot_recovery_v3"
 
 
 def _recover_cv_portrait(user_id: str, cv_path: str) -> None:
@@ -1692,11 +1696,9 @@ def _recover_cv_portrait(user_id: str, cv_path: str) -> None:
 
 @app.get("/me/headshot/extraction")
 def headshot_extraction_status(user: CurrentUser) -> dict[str, str]:
-    if _available_headshot_path(user["id"]):
-        return {"status": "ready"}
     marker = _headshot_recovery_marker(user["id"])
     if not marker.is_file():
-        return {"status": "not_started"}
+        return {"status": "ready" if _available_headshot_path(user["id"]) else "not_started"}
     try:
         state = json.loads(marker.read_text())
         if state.get("status") == "processing" and (datetime.now(timezone.utc) - datetime.fromisoformat(state["started_at"])).total_seconds() > 300:
@@ -1707,9 +1709,11 @@ def headshot_extraction_status(user: CurrentUser) -> dict[str, str]:
 
 
 @app.post("/me/headshot/from-cv", status_code=status.HTTP_202_ACCEPTED)
-def recover_my_cv_portrait(user: CurrentUser, background_tasks: BackgroundTasks) -> dict[str, str]:
+def recover_my_cv_portrait(user: CurrentUser, background_tasks: BackgroundTasks, refresh: bool = False) -> dict[str, str]:
     existing = headshot_extraction_status(user)
-    if existing["status"] != "not_started":
+    # One explicit repair of legacy crops per saved CV, claimed atomically.
+    # Never keep recharging for taps/reloads while a repair is running/finished.
+    if existing["status"] != "not_started" and not (refresh and not _headshot_recovery_marker(user["id"]).exists()):
         return existing
     cv_path = _latest_cv_path(user["id"])
     if not cv_path or cv_path.suffix.lower() == ".txt":

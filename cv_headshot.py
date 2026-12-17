@@ -159,9 +159,9 @@ def _portrait_crop(response_text: str, candidates: list[Any]) -> Any | None:
         return None
 
 
-def _choose_headshot(candidates: list[Any], client: OpenAI) -> Any | None:
+def _request_portrait(candidates: list[Any], client: OpenAI, *, close_up: bool = False) -> str:
     if not candidates:
-        return None
+        return ''
     reserve_ai_request(HEADSHOT_MODEL, "headshot_selection")
     content: list[dict[str, Any]] = [{
         "type": "input_text",
@@ -169,12 +169,15 @@ def _choose_headshot(candidates: list[Any], client: OpenAI) -> Any | None:
             "These are images embedded in one performer's CV, numbered in order. "
             "Locate a clear headshot or upper-body portrait of one person, including "
             "a portrait embedded inside a screenshot, scanned CV page or document. "
-            "Choose only the photo rectangle, including hair/head/shoulders with "
+            "Choose the ENTIRE photograph rectangle, not just a face or background patch. Include hair/head/shoulders with "
             "breathing space; exclude surrounding CV text and page margins. "
             "Do not select a logo, poster, "
             "production image, group photograph, illustration, or decorative graphic. "
-            "Do not identify the person or infer personal attributes. "
-            'Reply JSON only: {"image": N, "box": [left, top, right, bottom]}, '
+            "Do not identify the person or infer personal attributes. " +
+            ('This is a magnified region from the CV. Check the photograph edges carefully. '
+             'Also locate the full visible face in face_box. The photo box must contain the entire face, hair and shoulders. '
+             if close_up else '') +
+            'Reply JSON only: {"image": N, "box": [left, top, right, bottom], "face_box": [left, top, right, bottom]}, '
             'coordinates from 0 to 1000 relative to that image. If no usable '
             'portrait exists reply {"image": 0, "box": []}. Never invent one.'
         ),
@@ -192,10 +195,52 @@ def _choose_headshot(candidates: list[Any], client: OpenAI) -> Any | None:
         })
     response = client.responses.create(
         model=HEADSHOT_MODEL,
-        max_output_tokens=120,
+        max_output_tokens=180,
         input=[{"role": "user", "content": content}],
     )
-    return _portrait_crop(response.output_text, candidates)
+    return response.output_text
+
+
+def _choose_headshot(candidates: list[Any], client: OpenAI) -> Any | None:
+    if not candidates:
+        return None
+    response = _request_portrait(candidates, client)
+    portrait = _portrait_crop(response, candidates)
+    if portrait is None:
+        return None
+    data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", response.strip(), flags=re.I))
+    source = candidates[data['image'] - 1]
+    if not source.info.get('stageviva_document'):
+        return portrait
+    # Page-scale coordinates are too coarse for small CV photos. Recheck a
+    # larger local region rather than trusting a crop that may clip the face.
+    x1, y1, x2, y2 = data['box']
+    pad_x, pad_y = (x2-x1) * .5, (y2-y1) * .5
+    region = source.crop((round(max(0, x1-pad_x)*source.width/1000),
+                          round(max(0, y1-pad_y)*source.height/1000),
+                          round(min(1000, x2+pad_x)*source.width/1000),
+                          round(min(1000, y2+pad_y)*source.height/1000)))
+    region.info['stageviva_document'] = True
+    refined = _request_portrait([region], client, close_up=True)
+    result = _portrait_crop(refined, [region])
+    if result is None:
+        return None
+    try:
+        checked = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", refined.strip(), flags=re.I))
+        left, top, right, bottom = checked['box']
+        face = checked['face_box']
+        if (not isinstance(face, list) or len(face) != 4
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in face)):
+            return None
+        fx1, fy1, fx2, fy2 = face
+        if not (left <= fx1 < fx2 <= right and top <= fy1 < fy2 <= bottom):
+            return None
+        # A sliver of face on an edge must never count as a successful portrait.
+        if (fx2-fx1) < (right-left)*.15 or (fy2-fy1) < (bottom-top)*.15:
+            return None
+        return result
+    except (ValueError, TypeError, KeyError):
+        return None
 
 
 def extract_cv_headshot(cv_path: str | Path, destination: str | Path, client: OpenAI | None = None) -> bool:

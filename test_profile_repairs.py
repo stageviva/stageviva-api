@@ -132,16 +132,32 @@ class PortraitFormatTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
 
-    def test_image_cv_is_cropped_to_portrait_in_one_vision_call(self):
+    def test_image_cv_portrait_is_rechecked_at_close_range(self):
         path = self.root / "cv.png"
         Image.new("RGB", (1000, 1000), "white").save(path)
         client = Mock()
-        client.responses.create.return_value.output_text = '{"image":1,"box":[100,100,400,500]}'
+        client.responses.create.side_effect = [
+            SimpleNamespace(output_text='{"image":1,"box":[100,100,400,500]}'),
+            SimpleNamespace(output_text='{"image":1,"box":[181.818,142.857,727.273,714.286],"face_box":[350,300,600,550]}'),
+        ]
         target = self.root / "portrait.jpg"
         with patch("cv_headshot.reserve_ai_request"):
             self.assertTrue(extract_cv_headshot(path, target, client))
         self.assertEqual(Image.open(target).size, (300, 400))
-        client.responses.create.assert_called_once()
+        self.assertEqual(client.responses.create.call_count, 2)
+
+    def test_document_crop_rejects_a_face_cut_off_at_the_photo_edge(self):
+        path = self.root / "cv.jpg"
+        Image.new("RGB", (1000, 1400), "green").save(path)
+        client = Mock()
+        client.responses.create.side_effect = [
+            SimpleNamespace(output_text='{"image":1,"box":[100,100,400,500]}'),
+            SimpleNamespace(output_text='{"image":1,"box":[200,200,800,800],"face_box":[750,300,950,600]}'),
+        ]
+        target = self.root / "portrait.jpg"
+        with patch("cv_headshot.reserve_ai_request"):
+            self.assertFalse(extract_cv_headshot(path, target, client))
+        self.assertFalse(target.exists())
 
     def test_docx_embedded_photo_and_pdf_page_are_candidates(self):
         stream = io.BytesIO()
@@ -251,6 +267,24 @@ class MatchingRecoveryTest(unittest.TestCase):
         storage = StageVivaStorage(self.database)
         self.assertEqual(storage.cv_upload_count_this_month(self.user_id), 0)
         storage.close()
+
+    def test_legacy_photo_can_be_repaired_once_and_failure_preserves_original(self):
+        directory = self.uploads / self.user_id
+        directory.mkdir(parents=True)
+        Image.new("RGB", (1000, 1400), "white").save(directory / "cv.png")
+        photo = api._headshot_path(self.user_id)
+        Image.new("RGB", (300, 400), "green").save(photo)
+        original = photo.read_bytes()
+        def failed_repair(*args):
+            self.assertEqual(api.headshot_extraction_status({"id": self.user_id})["status"], "processing")
+            return False
+        with patch.object(api, "extract_cv_headshot", side_effect=failed_repair) as extract:
+            self.assertEqual(self.client.post("/me/headshot/from-cv", headers=self.headers).json()["status"], "ready")
+            extract.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(self.client.post("/me/headshot/from-cv?refresh=true", headers=self.headers).status_code, 202)
+            extract.assert_called_once()
+        self.assertEqual(photo.read_bytes(), original)
 
     def test_legacy_failed_matching_reuses_existing_result_even_when_profile_changed(self):
         storage = self.prepare()

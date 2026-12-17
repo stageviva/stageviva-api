@@ -20,6 +20,26 @@ class LaunchFeedTest(unittest.TestCase):
         self.user_id = self.client.get("/me", headers=self.headers).json()["id"]
         self.seed_tracker_opportunity(self.user_id, "first")
 
+    def test_cloud_mode_closes_legacy_registration_and_password_login(self):
+        from unittest.mock import patch
+        with patch.object(api, "_lovable_auth_enabled", return_value=True), \
+             patch.object(api.StageVivaStorage, "create_user") as create, \
+             patch.object(api.password_hasher, "hash") as hash_password:
+            response = self.client.post("/auth/register", json={"email": "unused@example.com", "password": "test-only-password", "display_name": "Unused"})
+            self.assertEqual(response.status_code, 403)
+            response = self.client.post("/auth/login", json={"email": "unused@example.com", "password": "test-only-password"})
+            self.assertEqual(response.status_code, 403)
+        create.assert_not_called()
+        hash_password.assert_not_called()
+
+    def test_crawler_history_requires_administrator_access(self):
+        from unittest.mock import patch
+        self.prepare()
+        self.assertEqual(self.client.get("/sources").status_code, 401)
+        self.assertEqual(self.client.get("/sources", headers=self.headers).status_code, 403)
+        with patch.dict(api.os.environ, {"STAGEVIVA_ADMIN_EMAILS": "basic-repairs@example.com"}):
+            self.assertEqual(self.client.get("/sources", headers=self.headers).status_code, 200)
+
     def seed(self, identifier, score, *, insufficient=False, restriction=""):
         if identifier != "first":
             self.seed_tracker_opportunity(self.user_id, identifier)
