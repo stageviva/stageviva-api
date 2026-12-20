@@ -12,6 +12,7 @@ import mimetypes
 import shutil
 import threading
 import tempfile
+import zipfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -55,6 +56,7 @@ from billing import (
     verify_webhook,
 )
 from cv_headshot import extract_cv_headshot, extracted_headshot_preview
+import cv_preview
 from applicant_eligibility import apply_us_applicant_guard
 from catalogue_seed import seed_catalogue_if_empty
 from database_backups import create_database_backup, list_database_backups
@@ -1543,13 +1545,13 @@ def _mark_headshot_checked(user_id: str) -> None:
 def _set_cv_headshot_available(user_id: str, artist_dna: dict[str, Any]) -> None:
     physical = artist_dna.setdefault("physical", {})
     physical["headshot_available"] = True
-    physical["source"] = "cv"
+    physical["headshot_source"] = 'manual' if _manual_headshot_path(user_id) else 'cv'
 
 
 def _backfill_cv_headshot(user_id: str) -> None:
     """Inspect one older CV once, keeping existing profiles and uploads intact."""
     headshot_path = _headshot_path(user_id)
-    if _available_headshot_path(user_id) or _headshot_check_marker(user_id).is_file():
+    if _available_headshot_path(user_id) or _headshot_check_marker(user_id).is_file() or (UPLOADS_DIR / user_id / '.headshot_choice').is_file():
         return
     user_directory = UPLOADS_DIR / user_id
     files = sorted(user_directory.glob("cv.*"), key=lambda path: path.stat().st_mtime, reverse=True)
@@ -1577,11 +1579,11 @@ def _analyse_uploaded_cv_in_background(user_id: str, cv_path: str) -> None:
         headshot_path = _headshot_path(user_id)
         # A performer-selected portrait is never replaced by a later CV
         # upload. CV extraction remains a helpful fallback only.
-        has_manual_headshot = _manual_headshot_path(user_id) is not None
-        found_new_headshot = False if has_manual_headshot else extract_cv_headshot(cv_path, headshot_path)
+        # Every new upload now offers explicit selection while analysis runs.
+        # Do not delay profile creation with another unreliable vision crop.
         # A prior confirmed CV headshot remains private and available if a
         # later text-only CV contains no new portrait.
-        if found_new_headshot or _available_headshot_path(user_id):
+        if _available_headshot_path(user_id):
             _set_cv_headshot_available(user_id, artist_dna)
         _mark_headshot_checked(user_id)
         storage.upsert_artist_for_user(user_id, artist_dna)
@@ -1675,6 +1677,55 @@ def get_headshot(user: CurrentUser) -> Response:
     )
 
 
+class HeadshotChoiceRequest(BaseModel):
+    choice: Literal['no_photo', 'later']
+
+
+def _save_headshot_choice(user_id: str, choice: str) -> None:
+    path = _latest_cv_path(user_id)
+    if path:
+        marker = UPLOADS_DIR / user_id / '.headshot_choice'
+        marker.write_text(json.dumps({'version': cv_preview.version(path), 'choice': choice}))
+
+
+@app.get('/me/cv/preview')
+def my_cv_preview(user: CurrentUser) -> dict[str, Any]:
+    path = _latest_cv_path(user['id'])
+    if not path:
+        raise HTTPException(status_code=404, detail='Upload your CV first, or upload a separate headshot.')
+    try:
+        info = cv_preview.metadata(path)
+        marker = UPLOADS_DIR / user['id'] / '.headshot_choice'
+        try:
+            choice = json.loads(marker.read_text()) if marker.is_file() else {}
+        except (OSError, ValueError):
+            choice = {}
+        info['choice'] = choice.get('choice') if choice.get('version') == info['version'] else None
+        return info
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+        raise HTTPException(status_code=422, detail='This CV cannot be previewed. Upload a separate headshot instead.') from error
+
+
+@app.put('/me/headshot/choice')
+def save_my_headshot_choice(payload: HeadshotChoiceRequest, user: CurrentUser) -> dict[str, str]:
+    _save_headshot_choice(user['id'], payload.choice)
+    return {'choice': payload.choice}
+
+
+@app.get('/me/cv/preview/{page}')
+def my_cv_page(page: int, user: CurrentUser, version: str = '') -> Response:
+    path = _latest_cv_path(user['id'])
+    if not path:
+        raise HTTPException(status_code=404, detail='No uploaded CV is available.')
+    if version and version != cv_preview.version(path):
+        raise HTTPException(status_code=409, detail='Your CV has changed. Reopen the photo selection.')
+    try:
+        image = cv_preview.render(path, page)
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+        raise HTTPException(status_code=422, detail='Could not open that CV page. Upload a separate headshot instead.') from error
+    return Response(image, media_type='image/jpeg', headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
 def _headshot_recovery_marker(user_id: str) -> Path:
     return UPLOADS_DIR / user_id / ".headshot_recovery_v3"
 
@@ -1753,6 +1804,7 @@ async def upload_headshot(
     temporary = user_directory / f".manual-headshot{suffix}.upload"
     temporary.write_bytes(content)
     temporary.replace(target)
+    _save_headshot_choice(user['id'], 'selected')
     for other_suffix in (".jpg", ".png", ".webp"):
         alternate = user_directory / f"manual-headshot{other_suffix}"
         if alternate != target:
