@@ -27,6 +27,22 @@ def value_at(document: dict, *keys: str):
     return document.get("value") if isinstance(document, dict) else document
 
 
+def normalize_application_url(value: str) -> str:
+    value = str(value or "").strip()
+    if re.match(r"^(?:www\.)?[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,63}(?:[/?#]|$)", value) and "://" not in value:
+        value = "https://" + value
+    return value
+
+
+def normalize_application_fields(document: dict) -> None:
+    for section, key in (("application", "application_url"), ("source", "official_url")):
+        field = document.get(section, {}).get(key)
+        if isinstance(field, dict) and isinstance(field.get("value"), str):
+            field["value"] = normalize_application_url(field["value"])
+        elif isinstance(field, str):
+            document[section][key] = normalize_application_url(field)
+
+
 def safe_application_url(url: str) -> bool:
     if not public_url(url):
         return False

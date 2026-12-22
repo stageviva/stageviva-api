@@ -2377,13 +2377,13 @@ def admin_import_screenshot(job_id: str, index: int, admin: AdminUser, storage: 
 
 
 @app.get("/admin/opportunities")
-def admin_list_opportunities(admin: AdminUser, storage: Storage) -> list[dict[str, Any]]:
+def admin_list_opportunities(admin: AdminUser, storage: Storage, include_deleted: bool = False) -> list[dict[str, Any]]:
     """Moderation queue, including hidden listings and all editable details."""
     ImportQueue(storage, IMPORTS_DIR)
     references = {row["opportunity_id"]: row["reference_url"] for row in storage.connection.execute(
         "SELECT opportunity_id, reference_url FROM opportunity_imports WHERE opportunity_id IS NOT NULL AND reference_url != '' ORDER BY created_at"
     ).fetchall()}
-    return [_admin_opportunity_view(item, references.get(item["id"], "")) for item in storage.list_all_opportunities()]
+    return [_admin_opportunity_view(item, references.get(item["id"], "")) for item in storage.list_all_opportunities() if include_deleted or not item["opportunity"].get("stageviva_admin", {}).get("deleted")]
 
 
 @app.get("/admin/operations")
@@ -2574,14 +2574,45 @@ def admin_delete_performer(
     return {"ok": True}
 
 
+@app.delete("/admin/opportunities/{opportunity_id}")
+def admin_bin_opportunity(opportunity_id: str, admin: AdminUser, storage: Storage) -> dict:
+    ImportQueue(storage, IMPORTS_DIR)
+    if not storage.bin_opportunity(opportunity_id):
+        raise HTTPException(status_code=404, detail="Opportunity not found.")
+    return {"ok": True}
+
+
+@app.post("/admin/opportunities/{opportunity_id}/restore")
+def admin_restore_opportunity(opportunity_id: str, admin: AdminUser, storage: Storage) -> dict:
+    ImportQueue(storage, IMPORTS_DIR)
+    if not storage.bin_opportunity(opportunity_id, restore=True):
+        raise HTTPException(status_code=404, detail="Opportunity not found.")
+    return {"ok": True, "message": "Restored as a draft. Open it to publish."}
+
+
+@app.post("/admin/opportunities/{opportunity_id}/preview")
+def admin_preview_opportunity(opportunity_id: str, payload: AdminOpportunityUpdateRequest, admin: AdminUser, storage: Storage) -> dict:
+    existing = storage.get_opportunity_for_admin(opportunity_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Opportunity not found.")
+    fields = payload.model_dump(exclude={"visible"}, exclude_none=True)
+    candidate = prepare_publication(merge_opportunity_updates(existing["opportunity"], fields))
+    return opportunity_detail({"opportunity_id": opportunity_id, "opportunity": candidate, "match": {}, "listing_url": existing["listing_url"]})
+
+
 @app.patch("/admin/opportunities/{opportunity_id}")
 def admin_update_opportunity(
     opportunity_id: str, payload: AdminOpportunityUpdateRequest, admin: AdminUser, storage: Storage,
 ) -> dict[str, Any]:
+    from opportunity_quality import normalize_application_url
+    if payload.official_url is not None:
+        payload.official_url = normalize_application_url(payload.official_url)
     changed = False
     existing = storage.get_opportunity_for_admin(opportunity_id)
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Opportunity not found.")
+    if existing["opportunity"].get("stageviva_admin", {}).get("deleted"):
+        raise HTTPException(status_code=409, detail="Restore this opportunity from the bin before editing or publishing.")
     fields = {
         key: value.strip() if isinstance(value, str) else value
         for key, value in payload.model_dump(exclude={"visible"}, exclude_none=True).items()
@@ -2671,6 +2702,8 @@ def admin_analyse_opportunity_url(
 def admin_add_opportunity(
     payload: AdminManualOpportunityRequest, admin: AdminUser, storage: Storage,
 ) -> dict[str, Any]:
+    from opportunity_quality import normalize_application_url
+    payload.official_url = normalize_application_url(payload.official_url)
     if payload.official_url.strip() and not (safe_application_url(payload.official_url.strip()) or safe_official_website(payload.official_url.strip())):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="Use the official http(s) listing URL.")

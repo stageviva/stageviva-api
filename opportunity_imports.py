@@ -282,6 +282,19 @@ class ImportQueue:
         current_message = (" ".join(notes) or "The source needs a final check. Open the saved opportunity to review and publish.") if job["status"] == "review" else job["message"]
         return {key: job[key] for key in ("id", "source_url", "status", "message", "opportunity_id", "matching_status", "created_at", "updated_at")} | {
             "message": current_message, "publication_issues": issues,
+            "known_information": {label: value for label, value in {
+                "Title": value_at(opportunity, "identity", "title"),
+                "Organisation": value_at(opportunity, "identity", "organisation"),
+                "Opportunity type": value_at(opportunity, "identity", "opportunity_type"),
+                "Description": value_at(opportunity, "identity", "description"),
+                "City": value_at(opportunity, "location", "city"),
+                "Country": value_at(opportunity, "location", "country"),
+                "Deadline": value_at(opportunity, "dates", "application_deadline"),
+                "Application email": value_at(opportunity, "application", "email"),
+                "Application website": value_at(opportunity, "application", "application_url") or value_at(opportunity, "source", "official_url"),
+                "Dance styles": value_at(opportunity, "requirements", "styles"),
+            }.items() if value is not None and str(value).strip().casefold() not in {"", "unknown", "not specified", "n/a", "[]"}},
+            "read_text": str(job.get("source_text") or "")[:16000],
             "source_url": "" if screenshot_source(job["source_url"]) else job["source_url"],
             "reference_url": job["reference_url"],
             "title": value_at(opportunity, "identity", "title") or "",
@@ -292,7 +305,9 @@ class ImportQueue:
 
     def _latest(self, job):
         current = self.storage.get_opportunity_for_admin(job["opportunity_id"]) if job["opportunity_id"] else None
-        if current and job["status"] in {"review", "published"}:
+        if current and current["opportunity"].get("stageviva_admin", {}).get("deleted"):
+            job.update(status="removed", message="Removed from the catalogue.", matching_status="")
+        elif current and job["status"] in {"review", "published"}:
             job["opportunity_json"] = json.dumps(current["opportunity"])
             if current["visible"]:
                 job.update(status="published", message="Published. Matching may still be preparing.", matching_status="")
@@ -307,8 +322,8 @@ class ImportQueue:
     def enqueue(self, owner_id: str, request_id: str, url: str, caption: str, complete: bool, images: list[bytes], reference_url: str = ""):
         url = canonical_source(url) if url.strip() else ""
         reference_url = canonical_source(reference_url) if reference_url.strip() else ""
-        if not url and not images:
-            raise ImportInputError("Add at least one screenshot or a post/listing link.")
+        if not url and not images and not caption.strip():
+            raise ImportInputError("Add announcement text, screenshots or a source link.")
         caption = caption.strip()
         if len(caption) > 20_000 or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", request_id):
             raise ImportInputError("Use a request ID of 8–100 letters/numbers and a caption under 20,000 characters.")
@@ -319,7 +334,7 @@ class ImportQueue:
         if not url:
             # Private identity, never an application link. Reordered identical
             # groups can be recognised before OCR or another paid analysis.
-            url = UPLOAD_PREFIX + hashlib.sha256("\n".join(sorted(set(image_hashes))).encode()).hexdigest()
+            url = UPLOAD_PREFIX + hashlib.sha256(("\n".join(sorted(set(image_hashes))) if image_hashes else "text:" + caption + "\n" + reference_url).encode()).hexdigest()
         fingerprint_values = [url, caption, complete, image_hashes]
         # Preserve idempotency keys created by the earlier URL-based client.
         if reference_url:
@@ -436,10 +451,14 @@ class ImportQueue:
             try:
                 text = _extract_image_text(path, 12_000, timeout=20).strip()
             except Exception as error:
-                raise ImportInputError("A screenshot could not be read. Upload a clearer image or remove it and provide the full caption in a new import.") from error
+                self.update(job["id"], source_text="\n\n".join(parts))
+                raise ImportInputError(f"Screenshot {index + 1} could not be read. Upload a clearer image or remove it and provide the full caption in a new import.") from error
             if len(re.sub(r"\W", "", text)) < 25:
+                self.update(job["id"], source_text="\n\n".join(parts))
                 raise ImportInputError("A screenshot contains too little readable text. Provide a clearer image.")
             parts.append(f"Screenshot {index + 1} of {len(filenames)} (same announcement, including caption):\n" + text)
+        if filenames and not (job["caption"] or job["source_complete"]):
+            raise ImportInputError("Confirm the screenshots include the complete announcement and caption, or add the missing text.")
         links = [job["reference_url"]] if job["reference_url"] else []
         kind = "caption"
         if screenshot_source(job["source_url"]):
@@ -459,8 +478,17 @@ class ImportQueue:
             except PublicSourceError as error:
                 if not (job["caption"] or job["source_complete"]):
                     raise ImportInputError("The source page could not be read. Paste its full announcement or attach complete screenshots.") from error
-        elif not (job["caption"] or job["source_complete"]):
-            raise ImportInputError("Paste the full Instagram caption, or confirm the screenshots contain the complete announcement.")
+        elif not parts:
+            # Public material only: no account cookies, login or private-post bypass.
+            try:
+                html, destination = fetch_public_html(job["source_url"], DEFAULT_HEADERS, timeout=12)
+                text = extract_useful_text(html, 20_000)
+                if (not instagram_url(destination) or len(text.strip()) < 120
+                        or not re.search(r"\b(?:auditions?|dancers?|performers?|casting|applications?)\b", text, re.I)):
+                    raise PublicSourceError("No readable public announcement.")
+                parts.append(f"Public Instagram announcement ({destination}):\n{text}")
+            except PublicSourceError as error:
+                raise ImportInputError("Instagram did not expose a readable public announcement. Add screenshots of the post and caption, or paste its text. Your link is saved.") from error
         combined = "\n\n".join(parts)
         if len(combined) > 45_000:
             raise ImportInputError("This group contains too much text to analyse completely. Remove duplicate/overlapping screenshots or split separate announcements into different groups.")
@@ -476,6 +504,9 @@ class ImportQueue:
             if not authorised(job["owner_id"]):
                 raise ImportInputError("Administrator access is required to continue this import.")
             existing = self.storage.opportunity_by_listing_url(url)
+            if existing and existing["opportunity"].get("stageviva_admin", {}).get("deleted"):
+                self.update(job_id, status="removed", opportunity_id=existing["id"], matching_status="", message="This source is in the bin. Restore it from All opportunities if needed.")
+                return
             if existing and existing["opportunity"].get("stageviva_review", {}).get("import_id") != job_id:
                 self.update(job_id, status="duplicate", opportunity_id=existing["id"], message="This source is already in the catalogue. Its existing record was preserved.")
                 return
@@ -503,6 +534,10 @@ class ImportQueue:
             # Serialize duplicate check and insert across workers. upsert commits this transaction.
             self.db.execute("BEGIN IMMEDIATE")
             existing = self.storage.opportunity_by_listing_url(url)
+            if existing and existing["opportunity"].get("stageviva_admin", {}).get("deleted"):
+                self.db.rollback()
+                self.update(job_id, status="removed", opportunity_id=existing["id"], matching_status="", message="Removed from the catalogue.")
+                return
             if existing:
                 ours = existing["opportunity"].get("stageviva_review", {}).get("import_id") == job_id
                 replace = (ours and job.get("replacement_hash") and not existing["visible"]

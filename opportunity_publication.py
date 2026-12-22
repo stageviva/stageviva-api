@@ -9,7 +9,7 @@ from opportunity_source_facts import complete_source_facts
 from opportunity_lifecycle import is_current_opportunity
 from opportunity_policy import is_non_performer_opportunity, is_school_or_training_opportunity
 
-PUBLICATION_POLICY = "source-ready-v6"
+PUBLICATION_POLICY = "source-ready-v7"
 
 
 def _recover_role_evidence(result: dict) -> None:
@@ -69,6 +69,9 @@ def _application_emails(text):
 
 def prepare_publication(opportunity: dict, reference_url: str = "") -> dict:
     result = copy.deepcopy(complete_source_facts(opportunity))
+    from opportunity_quality import normalize_application_fields, normalize_application_url, application_from_fields
+    normalize_application_fields(result)
+    reference_url = normalize_application_url(reference_url)
     # Retain a supplied website even when the role still needs an admin decision.
     if reference_url and safe_official_website(reference_url) and not safe_official_website(str(value_at(result, "source", "official_url") or "")):
         result.setdefault("source", {})["official_url"] = {"value": reference_url, "evidence": ["Website supplied with announcement: " + reference_url], "confidence": "high"}
@@ -81,6 +84,13 @@ def prepare_publication(opportunity: dict, reference_url: str = "") -> dict:
     if review.get("decision") != VALID:
         return _resolved_application(result)
     review = result["stageviva_review"]
+    # A usable extracted application field is already part of this source's result.
+    # Do not demand a second admin confirmation solely because pathway was omitted.
+    if not application_pathway(result):
+        pathway = application_from_fields(result)
+        if pathway:
+            review["pathway"] = pathway
+            result = _resolved_application(result, recovered=True)
     sources = review.get("sources") or []
     text = "\n".join(str(source.get("text", "")) for source in sources if isinstance(source, dict))
     # A missed literal email can be recovered from application instructions,

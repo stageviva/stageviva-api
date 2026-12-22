@@ -79,6 +79,8 @@ def merge_opportunity_updates(opportunity: dict[str, Any], updates: dict[str, An
         experience = result.get("requirements", {}).get("experience")
         if isinstance(experience, dict):
             experience.pop("criteria", None)
+    from opportunity_quality import normalize_application_fields
+    normalize_application_fields(result)
     review = result.get("stageviva_review", {})
     pathway = review.get("pathway", {})
     if pathway:
@@ -779,7 +781,7 @@ class StageVivaStorage:
         cursor = self.connection.execute("""
             UPDATE opportunities
             SET visible = ?, hidden_reason = ?, updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND COALESCE(json_extract(opportunity_json, '$.stageviva_admin.deleted'),0)=0
         """, (int(visible), None if visible else "manual", _utc_now(), opportunity_id))
         self.connection.commit()
         return cursor.rowcount == 1
@@ -819,11 +821,12 @@ class StageVivaStorage:
             return None
         opportunity = merge_opportunity_updates(json.loads(row["opportunity_json"]), updates)
         title = updates.get("title") or _document_text(opportunity, "identity", "title") or "Untitled opportunity"
-        self.connection.execute("""
+        cursor = self.connection.execute("""
             UPDATE opportunities SET title = ?, opportunity_json = ?, updated_at = ? WHERE id = ?
+            AND COALESCE(json_extract(opportunity_json, '$.stageviva_admin.deleted'),0)=0
         """, (title, json.dumps(opportunity, ensure_ascii=False), _utc_now(), opportunity_id))
         self.connection.commit()
-        return opportunity
+        return opportunity if cursor.rowcount else None
 
     def list_all_opportunities(self) -> list[dict[str, Any]]:
         rows = self.connection.execute("""
@@ -1700,6 +1703,28 @@ class StageVivaStorage:
             for row in rows
         ]
 
+    def bin_opportunity(self, opportunity_id: str, *, restore: bool = False) -> bool:
+        # One atomic transaction: workers cannot resurrect a tombstoned listing.
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.connection.execute("SELECT opportunity_json FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+            if not row:
+                self.connection.rollback()
+                return False
+            document = json.loads(row[0])
+            document.setdefault("stageviva_admin", {})["deleted"] = not restore
+            self.connection.execute("UPDATE opportunities SET visible=0,hidden_reason=?,opportunity_json=?,updated_at=? WHERE id=?",
+                ("manual" if restore else "deleted", json.dumps(document, ensure_ascii=False), _utc_now(), opportunity_id))
+            if not restore:
+                self.connection.execute("UPDATE notification_outbox SET status='cancelled' WHERE opportunity_id=? AND status='pending'", (opportunity_id,))
+                self.connection.execute("UPDATE opportunity_imports SET status='removed',matching_status='',message='Removed from the catalogue.' WHERE opportunity_id=?", (opportunity_id,))
+                self.connection.execute("UPDATE catalogue_match_jobs SET status='cancelled',generation=? WHERE opportunity_id=?", (uuid.uuid4().hex, opportunity_id))
+            self.connection.commit()
+            return True
+        except BaseException:
+            self.connection.rollback()
+            raise
+
     def upsert_opportunity(self, item: DiscoveredOpportunity, opportunity: dict[str, Any], *, hidden_reason: str | None = None) -> str:
         # Instagram shortcodes are case-sensitive. Keep existing IDs stable while
         # preventing two different posts from colliding after lowercasing.
@@ -1722,6 +1747,7 @@ class StageVivaStorage:
                 updated_at=excluded.updated_at,
                 visible=CASE WHEN opportunities.hidden_reason='manual' THEN 0 ELSE excluded.visible END,
                 hidden_reason=CASE WHEN opportunities.hidden_reason='manual' THEN 'manual' ELSE excluded.hidden_reason END
+            WHERE COALESCE(json_extract(opportunities.opportunity_json, '$.stageviva_admin.deleted'), 0)=0
         """, (opportunity_id, item.listing_url, _document_text(opportunity, "identity", "title") or item.title,
               item.source_name, item.source_url, item.category, json.dumps(opportunity, ensure_ascii=False),
               now, now, int(hidden_reason is None), hidden_reason))

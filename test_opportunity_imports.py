@@ -67,6 +67,42 @@ class ImportQueueTest(unittest.TestCase):
         self.queue.process(job, lambda owner: owner == "owner")
         return self.queue.get(job["id"])
 
+    def test_text_only_imports_have_distinct_identities_and_publish(self):
+        one = self.enqueue(url="", request_id="text_one_123")
+        two = self.enqueue(url="", request_id="text_two_123", caption=CAPTION + " Another company.")
+        self.assertNotEqual(one["id"], two["id"])
+        self.assertNotEqual(self.queue.get(one["id"])["source_url"], self.queue.get(two["id"])["source_url"])
+        self.assertEqual(self.process()["status"], "published")
+
+    def test_deleted_source_is_not_resurrected_by_scan_or_retry(self):
+        job = self.enqueue()
+        self.process()
+        current = self.storage.opportunity_by_listing_url(URL)
+        self.storage.bin_opportunity(current["id"])
+        self.storage.upsert_opportunity(DiscoveredOpportunity("Replacement", URL, "StageViva import", URL, "manual"), ready())
+        deleted = self.storage.opportunity_by_listing_url(URL)
+        self.assertFalse(deleted["visible"])
+        self.assertTrue(deleted["opportunity"]["stageviva_admin"]["deleted"])
+        self.assertFalse(self.storage.set_opportunity_visibility(current["id"], True))
+        self.assertIsNone(self.storage.update_opportunity_details(current["id"], {"opportunity": ready()}))
+        self.queue.process(self.queue.get(job["id"]), lambda _: True)
+        self.assertEqual(self.queue.get(job["id"])["status"], "removed")
+        self.assertFalse(self.storage.opportunity_by_listing_url(URL)["visible"])
+
+    def test_public_instagram_link_can_be_read_or_requests_material(self):
+        self.fetch.side_effect = None
+        self.fetch.return_value = ('<html><title>Audition</title><body>' + CAPTION * 2 + '</body></html>', URL)
+        self.enqueue(caption="", complete=False)
+        self.assertEqual(self.process()["status"], "published")
+
+    def test_failed_instagram_link_keeps_material_request_clear(self):
+        self.fetch.side_effect = PublicSourceError("Login required")
+        self.enqueue(caption="", complete=False)
+        job = self.process()
+        self.assertEqual(job["status"], "needs_information")
+        self.assertIn("Add screenshots", job["message"])
+        self.ai.assert_not_called()
+
     def test_canonical_instagram_preserves_case_and_removes_tracking(self):
         self.assertEqual(canonical_source("http://instagram.com/p/AbCd_123/?igsh=token"), URL)
         for url in ("https://instagram.com/account", "https://127.0.0.1/job", "https://user:password@example.org/job", "file:///tmp/job"):
@@ -94,11 +130,12 @@ class ImportQueueTest(unittest.TestCase):
         self.ai.assert_called_once()
 
     def test_instagram_url_without_caption_needs_information_without_ai(self):
+        self.fetch.side_effect = PublicSourceError("Instagram login wall")
         self.enqueue(caption="")
         result = self.process()
         self.assertEqual(result["status"], "needs_information")
         self.ai.assert_not_called()
-        self.fetch.assert_not_called()
+        self.fetch.assert_called_once()
 
     def test_screenshots_need_complete_confirmation_or_caption(self):
         self.enqueue(caption="", images=[screenshot()])

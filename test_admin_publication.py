@@ -60,3 +60,40 @@ class AdminPublicationTest(unittest.TestCase):
         self.assertNotIn('Old message', public['message'])
         self.assertNotIn('Add an application email OR', public['message'])
         self.assertIn('Confirm', public['message'])
+
+    def test_existing_url_rebinds_without_a_second_confirmation(self):
+        document = ready()
+        document["stageviva_review"].update(pathway={}, blocking_reasons=["application_missing"], ready_for_publication=False)
+        document["application"] = {"application_url": {"value": "www.company.org/auditions", "evidence": ["original"]}}
+        result = prepare_publication(document)
+        self.assertEqual(application_pathway(result)["target"], "https://www.company.org/auditions")
+        self.assertEqual(publication_issues(result), [])
+        self.assertEqual(result["application"]["application_url"]["evidence"], ["original"])
+        self.assertEqual(document["application"]["application_url"]["value"], "www.company.org/auditions")
+
+    def test_preview_and_bin_are_admin_only_reversible_and_do_not_republish(self):
+        token = self.register('admin-preview@example.org', 'Owner')
+        headers = {'Authorization': f'Bearer {token}'}
+        body = {'title':'Company jazz dancers', 'role_summary':'Contract', 'description':'Paid professional dance employment with a jazz company.', 'application_email':'casting@company.org', 'visible':True}
+        with patch.dict(api.os.environ, {'STAGEVIVA_ADMIN_EMAILS': 'admin-preview@example.org'}):
+            response = self.client.post('/admin/opportunities', headers=headers, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            oid = response.json()['id']
+            path = '/admin/opportunities/' + oid
+            preview = self.client.post(path+'/preview', headers=headers, json={'title':'Unsaved preview title'})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.json()['role'], 'Unsaved preview title')
+            self.assertNotEqual(self.client.get('/admin/opportunities', headers=headers).json()[0]['title'], 'Unsaved preview title')
+            deleted = self.client.delete(path, headers=headers)
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+            self.assertEqual(self.client.get('/admin/opportunities', headers=headers).json(), [])
+            binned = self.client.get('/admin/opportunities?include_deleted=true', headers=headers).json()[0]
+            self.assertFalse(binned['visible'])
+            self.assertTrue(binned['opportunity']['stageviva_admin']['deleted'])
+            self.assertEqual(self.client.patch(path, headers=headers, json={'visible':True}).status_code, 409)
+            restored = self.client.post(path+'/restore', headers=headers)
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertFalse(self.client.get('/admin/opportunities', headers=headers).json()[0]['visible'])
+        self.assertEqual(self.client.delete(path, headers=headers).status_code, 403)
+        self.assertEqual(self.client.post(path+'/restore', headers=headers).status_code, 403)
+        self.assertEqual(self.client.post(path+'/preview', headers=headers, json={}).status_code, 403)
