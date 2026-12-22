@@ -27,6 +27,11 @@ class CvUploadSafetyTest(unittest.TestCase):
         context = patch.object(api, "_lovable_auth_enabled", return_value=False)
         context.start()
         self.addCleanup(context.stop)
+        # Upload/profile HTTP tests never run unrelated import daemon workers.
+        # Keep temporary SQLite files isolated until every connection is closed.
+        worker = patch.object(api, "_start_import_worker")
+        worker.start()
+        self.addCleanup(worker.stop)
         context = patch.dict(api.os.environ, {"STAGEVIVA_DEFAULT_MEMBERSHIP_TIER": "free"})
         context.start()
         self.addCleanup(context.stop)

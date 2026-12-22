@@ -24,6 +24,8 @@ from storage import StageVivaStorage, _same_live_opportunity
 
 def blank(schema):
     kind = schema["type"]
+    if isinstance(kind, list) and "null" in kind:
+        return None
     if kind == "object":
         return {key: blank(child) for key, child in schema["properties"].items()}
     if kind == "array":

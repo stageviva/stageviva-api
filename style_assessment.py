@@ -22,7 +22,9 @@ ROW_PROPERTIES = {
 ASSESSMENT_SCHEMA = {"type": "array", "maxItems": 8, "items": {
     "type": "object", "properties": ROW_PROPERTIES, "required": list(ROW_PROPERTIES), "additionalProperties": False,
 }}
-ASSESSMENT_FIELDS = {FIELD: ASSESSMENT_SCHEMA} if ENABLED else {}
+# Kept only for reading historical estimates and admin corrections. New model
+# responses extract facts; they never assign numerical ability scores.
+ASSESSMENT_FIELDS = {}
 INSTRUCTIONS = """
 PRIVATE NUMERIC STYLE ASSESSMENT (shadow mode, separate from existing low/medium/high fields):
 Return numeric_style_assessment with an individual integer from 1 through 100

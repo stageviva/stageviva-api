@@ -11,8 +11,8 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from ai_safety import reserve_ai_request
-from artist_schema import ARTIST_SCHEMA
-from style_assessment import INSTRUCTIONS as NUMERIC_STYLE_INSTRUCTIONS, ENABLED as NUMERIC_STYLE_ENABLED, take_assessment
+from artist_schema import ARTIST_SCHEMA, ARTIST_ENRICHMENT_SCHEMA
+from evidence_scoring import EXTRACTION_INSTRUCTIONS, FACTS_FIELD, take_facts
 from artist_profile import normalise_profile
 
 
@@ -692,7 +692,6 @@ def analyse_artist(
         )
 
     prompt = (
-        f"CV FILE: {cv_path}\n\n"
         f"CV TEXT "
         f"(the only factual source for extraction):\n"
         f"{cv_text}"
@@ -703,8 +702,8 @@ def analyse_artist(
     response = active_client.responses.create(
         model=ARTIST_ANALYSIS_MODEL,
         **_reasoning_options(),
-        max_output_tokens=4_500 if NUMERIC_STYLE_ENABLED else 3_500,
-        instructions=ANALYSIS_INSTRUCTIONS + NUMERIC_STYLE_INSTRUCTIONS,
+        max_output_tokens=10_000,
+        instructions=ANALYSIS_INSTRUCTIONS + EXTRACTION_INSTRUCTIONS,
         input=prompt,
         text={
             "format": {
@@ -725,7 +724,7 @@ def analyse_artist(
         artist = _normalise_artist_disciplines(artist)
         artist = _supplement_explicit_performance_disciplines(artist, cv_text)
         artist = _cap_training_only_classical_ballet(artist)
-        return take_assessment(normalise_profile(_remove_appearance_from_nationality(artist), cv_text), cv_text)
+        return take_facts(normalise_profile(_remove_appearance_from_nationality(artist), cv_text), cv_text)
 
     except json.JSONDecodeError as error:
         raise ArtistAnalysisError(
@@ -795,8 +794,8 @@ def _audit_artist_dna(
     response = client.responses.create(
         model=ARTIST_ANALYSIS_MODEL,
         **_reasoning_options(),
-        max_output_tokens=4_500 if NUMERIC_STYLE_ENABLED else 3_500,
-        instructions=NUMERIC_STYLE_INSTRUCTIONS + """
+        max_output_tokens=10_000,
+        instructions=EXTRACTION_INSTRUCTIONS + """
 You are StageViva's Artist DNA quality-control pass.
 
 Compare the draft Artist DNA with the source CV. Return a corrected COMPLETE
@@ -948,7 +947,6 @@ def enrich_artist_dna(
             "the performer answers to fill gaps; never infer or invent missing facts. Recompute "
             "intelligence.missing_information and intelligence.questions_to_ask, removing questions "
             "that have been answered and keeping only concise questions that materially improve matching."
-            + (" Return numeric_style_assessment as an empty array: follow-up answers do not reassess technical ability." if NUMERIC_STYLE_ENABLED else "")
         ),
         input=(
             "EXISTING ARTIST DNA:\n"
@@ -961,13 +959,15 @@ def enrich_artist_dna(
                 "type": "json_schema",
                 "name": "stageviva_artist_enriched",
                 "strict": True,
-                "schema": ARTIST_SCHEMA,
+                "schema": ARTIST_ENRICHMENT_SCHEMA,
             }
         },
     )
     try:
         enriched = json.loads(response.output_text)
         enriched.pop("numeric_style_assessment", None)
+        # Follow-up answers must not replace source-checked private facts.
+        enriched.pop(FACTS_FIELD, None)
         return enriched
     except json.JSONDecodeError as error:
         raise ArtistAnalysisError("OpenAI returned invalid structured output.") from error

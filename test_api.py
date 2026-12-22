@@ -23,6 +23,11 @@ class ApiTest(unittest.TestCase):
         api.UPLOADS_DIR = Path(self.directory.name) / "uploads"
         self.local_auth = patch.object(api, "_lovable_auth_enabled", return_value=False)
         self.local_auth.start()
+        # HTTP tests inspect queued work, never run daemon workers against a
+        # temporary DB that can be removed while a worker still holds SQLite.
+        worker = patch.object(api, "_start_import_worker")
+        worker.start()
+        self.addCleanup(worker.stop)
         self.client = TestClient(api.app)
 
     def tearDown(self) -> None:

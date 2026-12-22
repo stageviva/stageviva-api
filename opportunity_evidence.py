@@ -42,7 +42,7 @@ def resolve_citations(document: dict, citations: dict[str, str]) -> list[dict]:
         if isinstance(value, dict):
             for key, child in value.items():
                 field_path = f"{path}.{key}".lstrip(".")
-                if key in {"evidence", "application_evidence"} and isinstance(child, list):
+                if key in {"evidence", "application_evidence", "role_evidence", "experience_evidence", "no_experience_evidence"} and isinstance(child, list):
                     resolved = []
                     for quote in child:
                         if quote in citations:

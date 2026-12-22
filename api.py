@@ -33,6 +33,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
 from typing import Literal
 from style_assessment import FIELD as NUMERIC_STYLE_FIELD, shadow_comparison
+from evidence_scoring import (FACTS_FIELD, compare_assessments, style_key, name_key,
+                              profile_fact_questions, apply_fact_answers, sync_confirmed_credits)
 from pwdlib import PasswordHash
 
 from artist_intelligence import analyse_artist, enrich_artist_dna
@@ -1083,7 +1085,7 @@ def get_artist_dna(user: CurrentUser, storage: Storage) -> dict[str, Any]:
     artist = storage.get_artist_for_user(user["id"])
     if not artist:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Artist DNA yet.")
-    artist["dna"] = _artist_dna_with_profile_questions(artist["dna"])
+    artist["dna"] = _artist_dna_with_profile_questions(artist["dna"], _private_fact_questions(user["id"], artist["dna"], storage))
     return artist
 
 
@@ -1194,7 +1196,18 @@ def _matching_profile_questions(artist_dna: dict[str, Any]) -> list[dict[str, An
     return questions
 
 
-def _artist_dna_with_profile_questions(artist_dna: dict[str, Any]) -> dict[str, Any]:
+def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) -> list[dict]:
+    assessment = storage.get_evidence_assessment("artist", user_id, dna)
+    base = _matching_profile_questions(dna)
+    if assessment["status"] == "current" and assessment["facts_status"] == "source_checked":
+        # The new per-credit questions replace the old classification question;
+        # never ask the same professional/student distinction twice.
+        base = [q for q in base if not q["id"].startswith("performance_kind:")]
+        return [*base, *profile_fact_questions(assessment["facts"])]
+    return base
+
+
+def _artist_dna_with_profile_questions(artist_dna: dict[str, Any], extra_questions: list[dict] | None = None) -> dict[str, Any]:
     """Expose the practical matching questions with every Artist DNA response.
 
     The CV model identifies gaps, while this layer consistently turns the
@@ -1202,8 +1215,9 @@ def _artist_dna_with_profile_questions(artist_dna: dict[str, Any]) -> dict[str, 
     """
     enriched = normalise_profile(artist_dna)
     enriched.pop(NUMERIC_STYLE_FIELD, None)
+    enriched.pop(FACTS_FIELD, None)
     intelligence = enriched.setdefault("intelligence", {})
-    generated = _matching_profile_questions(enriched)
+    generated = _matching_profile_questions(enriched) if extra_questions is None else extra_questions
     intelligence["questions_to_ask"] = [item["question"] for item in generated]
     intelligence["profile_questions"] = generated
     return enriched
@@ -1214,7 +1228,7 @@ def get_profile_questions(user: CurrentUser, storage: Storage) -> dict[str, Any]
     artist = storage.get_artist_for_user(user["id"])
     if not artist:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Artist DNA yet.")
-    return {"questions": _matching_profile_questions(artist["dna"])}
+    return {"questions": _private_fact_questions(user["id"], artist["dna"], storage)}
 
 
 def _match_artist_against_catalogue(
@@ -1657,6 +1671,7 @@ def _cv_matching_retry_worker(stop: threading.Event) -> None:
 @app.put("/me/artist-dna")
 def save_artist_dna(payload: ArtistDNARequest, user: CurrentUser, storage: Storage) -> dict[str, Any]:
     payload.artist_dna.pop(NUMERIC_STYLE_FIELD, None)
+    payload.artist_dna.pop(FACTS_FIELD, None)
     return _store_artist_and_refresh_cached_guards(user["id"], payload.artist_dna, storage)
 
 
@@ -1920,6 +1935,7 @@ def update_artist_dna(payload: ArtistDNAUpdateRequest, user: CurrentUser, storag
     if not payload.updates:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No profile changes supplied.")
     payload.updates.pop(NUMERIC_STYLE_FIELD, None)
+    payload.updates.pop(FACTS_FIELD, None)
     updated_dna = _deep_merge(artist["dna"], payload.updates)
     for section, name_field in (("disciplines", "discipline"), ("capabilities", "capability")):
         if section in payload.updates:
@@ -1935,7 +1951,7 @@ def update_artist_dna(payload: ArtistDNAUpdateRequest, user: CurrentUser, storag
         )
     _synchronise_date_of_birth(updated_dna.setdefault("identity", {}))
     outcome = _store_artist_and_refresh_cached_guards(user["id"], updated_dna, storage)
-    return {"artist_dna": _artist_dna_with_profile_questions(updated_dna), **outcome}
+    return {"artist_dna": _artist_dna_with_profile_questions(updated_dna, _private_fact_questions(user["id"], updated_dna, storage)), **outcome}
 
 
 @app.post("/me/artist-dna/answers")
@@ -1947,7 +1963,12 @@ def answer_artist_questions(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Artist DNA yet.")
     try:
         updated_dna, locally_applied = _apply_profile_answers_locally(artist["dna"], payload.answers)
-        if locally_applied:
+        assessment = storage.get_evidence_assessment("artist", user["id"], artist["dna"])
+        updated_facts, fact_answers = apply_fact_answers(assessment["facts"], payload.answers) if assessment["status"] == "current" else ({}, 0)
+        if fact_answers:
+            updated_dna = normalise_profile(sync_confirmed_credits(updated_dna, updated_facts))
+            storage.save_scoring_facts("artist", user["id"], updated_facts, updated_dna)
+        if locally_applied or fact_answers:
             # These answers include availability, contract preferences and
             # gender, all of which can change which opportunities are suitable.
             outcome = _store_artist_and_refresh_cached_guards(user["id"], updated_dna, storage)
@@ -1959,7 +1980,7 @@ def answer_artist_questions(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Artist DNA update failed: {error}",
         ) from error
-    return {"artist_dna": updated_dna, **outcome}
+    return {"artist_dna": _artist_dna_with_profile_questions(updated_dna, _private_fact_questions(user["id"], updated_dna, storage)), **outcome}
 
 
 @app.post("/me/cv", status_code=status.HTTP_202_ACCEPTED)
@@ -2053,7 +2074,7 @@ def get_cv_analysis(user: CurrentUser, storage: Storage, include_profile: bool =
     response["cv_uploads"] = _cv_upload_allowance(user, storage)
     if response["profile_ready"] and include_profile:
         artist = storage.get_artist_for_user(user["id"])
-        response["artist_dna"] = _artist_dna_with_profile_questions(artist["dna"]) if artist else None
+        response["artist_dna"] = _artist_dna_with_profile_questions(artist["dna"], _private_fact_questions(user["id"], artist["dna"], storage)) if artist else None
     return response
 
 
@@ -2491,7 +2512,8 @@ class NumericStyleRow(BaseModel):
 
 
 class NumericStyleUpdate(BaseModel):
-    styles: list[NumericStyleRow] = Field(max_length=8)
+    styles: list[NumericStyleRow] = Field(max_length=24)
+    calculation_signature: str | None = None
 
 
 class NumericStyleComparison(BaseModel):
@@ -2514,31 +2536,66 @@ def _numeric_assessment_document(kind: str, entity_id: str, storage: StageVivaSt
 
 
 @app.get("/admin/style-assessments/{kind}/{entity_id}")
-def admin_numeric_assessment(kind: str, entity_id: str, admin: AdminUser, storage: Storage) -> dict:
+def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storage: Storage) -> dict:
     document = _numeric_assessment_document(kind, entity_id, storage)
-    return storage.get_numeric_assessment(kind, entity_id, document)
+    return storage.get_evidence_assessment(kind, entity_id, document)
 
 
 @app.put("/admin/style-assessments/{kind}/{entity_id}")
-def admin_correct_numeric_assessment(kind: str, entity_id: str, payload: NumericStyleUpdate, admin: AdminUser, storage: Storage) -> dict:
+def admin_correct_numeric_assessment(kind: str, entity_id: str, payload: NumericStyleUpdate, admin: OwnerUser, storage: Storage) -> dict:
     document = _numeric_assessment_document(kind, entity_id, storage)
+    current = storage.get_evidence_assessment(kind, entity_id, document)
+    if payload.calculation_signature is not None and payload.calculation_signature != current["calculation_signature"]:
+        raise HTTPException(status_code=409, detail="The evidence or institution ratings changed. Reload the assessment before saving your correction.")
     for row in payload.styles:
         if not row.reason.strip() or not row.style.strip():
             raise HTTPException(status_code=422, detail="Each style needs a name and a reason.")
         if row.score is not None and (row.confidence == "unknown" or not any(quote.strip() for quote in row.evidence)):
             raise HTTPException(status_code=422, detail="Each scored style needs evidence and a confidence level.")
-    return storage.save_numeric_assessment(kind, entity_id, [row.model_dump() for row in payload.styles], document, actor=admin["id"])
+    if len({style_key(row.style) for row in payload.styles}) != len(payload.styles):
+        raise HTTPException(status_code=422, detail="Each style must appear only once.")
+    return storage.correct_evidence_assessment(kind, entity_id, [row.model_dump() for row in payload.styles], document, actor=admin["id"])
 
 
 @app.post("/admin/style-assessments/compare")
-def admin_compare_numeric_assessments(payload: NumericStyleComparison, admin: AdminUser, storage: Storage) -> dict:
+def admin_compare_numeric_assessments(payload: NumericStyleComparison, admin: OwnerUser, storage: Storage) -> dict:
     artist = _numeric_assessment_document("artist", payload.user_id, storage)
     opportunity = _numeric_assessment_document("opportunity", payload.opportunity_id, storage)
-    a = storage.get_numeric_assessment("artist", payload.user_id, artist)
-    o = storage.get_numeric_assessment("opportunity", payload.opportunity_id, opportunity)
-    result = shadow_comparison(a["styles"] if a["status"] == "current" else [], o["styles"] if o["status"] == "current" else [])
+    a = storage.get_evidence_assessment("artist", payload.user_id, artist)
+    o = storage.get_evidence_assessment("opportunity", payload.opportunity_id, opportunity)
+    result = compare_assessments(a if a["status"] == "current" else {}, o if o["status"] == "current" else {})
     result.update(artist_status=a["status"], opportunity_status=o["status"])
+    result["current_live_match_score"] = storage.saved_match_score_for_user(payload.user_id, payload.opportunity_id)
     return result
+
+
+class ScoringInstitutionUpdate(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    aliases: list[str] = Field(default_factory=list, max_length=30)
+    tiers: dict[str, Literal["A", "B", "C", "Unreviewed"]] = Field(default_factory=dict, max_length=24)
+
+
+@app.get("/admin/scoring-institutions")
+def admin_scoring_institutions(owner: OwnerUser, storage: Storage) -> list[dict]:
+    return storage.list_scoring_institutions()
+
+
+@app.get("/admin/scoring-institutions/pending")
+def admin_unreviewed_scoring_institutions(owner: OwnerUser, storage: Storage) -> list[dict]:
+    return storage.unreviewed_scoring_institutions()
+
+
+@app.put("/admin/scoring-institutions")
+def admin_save_scoring_institution(payload: ScoringInstitutionUpdate, owner: OwnerUser, storage: Storage) -> dict:
+    if not name_key(payload.name) or any(not name_key(a) or len(a) > 160 for a in payload.aliases):
+        raise HTTPException(status_code=422, detail="Use a school/company name and valid aliases.")
+    tiers = {style_key(k): v for k, v in payload.tiers.items()}
+    if any(not k or k == "unknown" for k in tiers) or len(tiers) != len(payload.tiers):
+        raise HTTPException(status_code=422, detail="Choose distinct named styles for the institution ratings.")
+    try:
+        return storage.save_scoring_institution(payload.name, payload.aliases, tiers, owner["id"])
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @app.get("/admin/performers")

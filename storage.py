@@ -21,6 +21,9 @@ from artist_profile import normalise_profile
 from applicant_eligibility import apply_us_applicant_guard
 from opportunity_source_facts import complete_source_facts
 from style_assessment import FIELD as NUMERIC_STYLE_FIELD, VERSION as NUMERIC_STYLE_VERSION, assessment_fingerprint, normalise_assessment
+from evidence_scoring import (FACTS_FIELD, VERSION as EVIDENCE_VERSION, CONFIG as SCORING_CONFIG, document_signature,
+                              legacy_facts, assess_artist, assess_opportunity, name_key, style_key,
+                              institution_tier as institution_tier_for_storage)
 
 
 def merge_opportunity_updates(opportunity: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
@@ -287,6 +290,22 @@ class StageVivaStorage:
             CREATE TABLE IF NOT EXISTS numeric_style_assessments (
                 kind TEXT NOT NULL, entity_id TEXT NOT NULL, assessment_json TEXT NOT NULL,
                 PRIMARY KEY (kind, entity_id)
+            );
+            CREATE TABLE IF NOT EXISTS scoring_institutions (
+                name_key TEXT PRIMARY KEY, name TEXT NOT NULL, aliases_json TEXT NOT NULL,
+                tiers_json TEXT NOT NULL, actor TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS scoring_institution_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, name_key TEXT NOT NULL,
+                previous_json TEXT, next_json TEXT NOT NULL, actor TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO scoring_institutions VALUES
+                ('royal ballet school', 'Royal Ballet School', '["The Royal Ballet School"]',
+                 '{"classical_ballet":"A"}', 'initial-agreed-rating', '2026-12-22');
+            CREATE TABLE IF NOT EXISTS evidence_assessments (
+                kind TEXT NOT NULL, entity_id TEXT NOT NULL, facts_json TEXT NOT NULL,
+                source_signature TEXT NOT NULL, overrides_json TEXT NOT NULL DEFAULT '{}',
+                history_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (kind, entity_id)
             );
             CREATE TABLE IF NOT EXISTS source_runs (
                 id TEXT PRIMARY KEY, source_name TEXT NOT NULL, started_at TEXT NOT NULL,
@@ -861,7 +880,10 @@ class StageVivaStorage:
     def upsert_artist_for_user(self, user_id: str, artist: dict[str, Any]) -> str:
         """Store a user's Artist DNA without relying on their display name."""
         artist = normalise_profile(artist)
+        facts = artist.pop(FACTS_FIELD, None)
         numeric_rows = artist.pop(NUMERIC_STYLE_FIELD, None)
+        if facts is not None:
+            self.save_scoring_facts("artist", user_id, facts, artist)
         if numeric_rows is not None:
             self.save_numeric_assessment("artist", user_id, numeric_rows, artist, commit=False)
         name = str(artist.get("identity", {}).get("name") or "unknown artist")
@@ -1120,6 +1142,7 @@ class StageVivaStorage:
         if not user:
             return None
         self.connection.execute("DELETE FROM numeric_style_assessments WHERE kind='artist' AND entity_id=?", (user_id,))
+        self.connection.execute("DELETE FROM evidence_assessments WHERE kind='artist' AND entity_id=?", (user_id,))
         artist_id = str(user.get("artist_id") or "")
         self.connection.execute("DELETE FROM cv_analysis_jobs WHERE user_id = ?", (user_id,))
         self.connection.execute("DELETE FROM cv_upload_events WHERE user_id = ?", (user_id,))
@@ -1744,7 +1767,10 @@ class StageVivaStorage:
         identity = item.listing_url.rstrip("/") if instagram else item.listing_url.rstrip("/").lower()
         opportunity_id = existing["id"] if existing else _stable_id("opportunity", identity)
         opportunity = copy.deepcopy(opportunity)
+        facts = opportunity.pop(FACTS_FIELD, None)
         numeric_rows = opportunity.pop(NUMERIC_STYLE_FIELD, None)
+        if facts is not None:
+            self.save_scoring_facts("opportunity", opportunity_id, facts, opportunity)
         if numeric_rows is not None:
             self.save_numeric_assessment("opportunity", opportunity_id, numeric_rows, opportunity, commit=False)
         now = _utc_now()
@@ -1763,6 +1789,131 @@ class StageVivaStorage:
               now, now, int(hidden_reason is None), hidden_reason))
         self.connection.commit()
         return str(self.connection.execute("SELECT id FROM opportunities WHERE listing_url=?", (item.listing_url,)).fetchone()[0])
+
+    def list_scoring_institutions(self) -> list[dict]:
+        return [{"name": r["name"], "aliases": json.loads(r["aliases_json"]),
+                 "tiers": json.loads(r["tiers_json"]), "actor": r["actor"], "updated_at": r["updated_at"]}
+                for r in self.connection.execute("SELECT * FROM scoring_institutions ORDER BY name")]
+
+    def save_scoring_institution(self, name: str, aliases: list[str], tiers: dict, actor: str) -> dict:
+        key = name_key(name)
+        previous = next((i for i in self.list_scoring_institutions() if name_key(i["name"]) == key), None)
+        candidates = {key, *(name_key(a) for a in aliases)}
+        for institution in self.list_scoring_institutions():
+            if name_key(institution["name"]) != key and candidates & {name_key(institution["name"]), *(name_key(a) for a in institution["aliases"])}:
+                raise ValueError("This name or alias already belongs to another institution.")
+        self.connection.execute("""INSERT INTO scoring_institutions VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(name_key) DO UPDATE SET name=excluded.name, aliases_json=excluded.aliases_json,
+            tiers_json=excluded.tiers_json, actor=excluded.actor, updated_at=excluded.updated_at""",
+            (key, name.strip(), json.dumps(aliases), json.dumps(tiers), actor, _utc_now()))
+        self.connection.execute("""INSERT INTO scoring_institution_history
+            (name_key, previous_json, next_json, actor, updated_at) VALUES (?, ?, ?, ?, ?)""",
+            (key, json.dumps(previous), json.dumps({"name": name.strip(), "aliases": aliases, "tiers": tiers}), actor, _utc_now()))
+        self.connection.commit()
+        return next(i for i in self.list_scoring_institutions() if name_key(i["name"]) == key)
+
+    def unreviewed_scoring_institutions(self) -> list[dict]:
+        institutions, pending = self.list_scoring_institutions(), {}
+        # Stream small private evidence records; never load the whole catalogue.
+        for record in self.connection.execute("SELECT kind, facts_json FROM evidence_assessments"):
+            facts = json.loads(record["facts_json"])
+            pairs = [(e.get("institution", ""), e.get("style", "unknown")) for e in facts.get("events", []) if e.get("kind") in {"vocational", "trainee", "professional", "soloist", "principal"}]
+            if record["kind"] == "opportunity":
+                pairs += [(facts.get("company", ""), e.get("style", "unknown")) for e in facts.get("requirements", [])]
+            for name, style in pairs:
+                if name_key(name) in {"", "unknown", "not specified"} or style_key(style) in {"", "unknown"}:
+                    continue
+                if institution_tier_for_storage(name, style, institutions) == "Unreviewed":
+                    pending[(name_key(name), style_key(style))] = {"name": name, "style": style_key(style)}
+        return sorted(pending.values(), key=lambda x: (x["name"].casefold(), x["style"]))[:500]
+
+    def save_scoring_facts(self, kind: str, entity_id: str, facts: dict, document: dict) -> None:
+        self.connection.execute("""INSERT INTO evidence_assessments (kind, entity_id, facts_json, source_signature)
+            VALUES (?, ?, ?, ?) ON CONFLICT(kind, entity_id) DO UPDATE SET
+            facts_json=excluded.facts_json, source_signature=excluded.source_signature""",
+            (kind, entity_id, json.dumps(facts, ensure_ascii=False), document_signature(document)))
+
+    def get_evidence_assessment(self, kind: str, entity_id: str, document: dict) -> dict:
+        record = self.connection.execute("SELECT * FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
+        signature = document_signature(document)
+        outdated = bool(record and record["source_signature"] != signature)
+        facts = json.loads(record["facts_json"]) if record and not outdated else legacy_facts(document, kind)
+        if kind == "artist" and record and not outdated:
+            # Adding a self-reported style never invalidates unrelated CV evidence.
+            current = {style_key(r.get("discipline")) for r in document.get("disciplines", []) if isinstance(r, dict)} - {"", "unknown"}
+            known = {style_key(e.get("style")) for e in facts.get("events", [])}
+            for style in sorted(current - known):
+                facts.setdefault("events", []).append({"id": f"self-listed-{style}", "kind": "listed", "style": style,
+                    "institution": "unknown", "evidence": ["Performer-listed style; training and experience not yet confirmed"]})
+        institutions = self.list_scoring_institutions()
+        result = assess_artist(facts, institutions, date.today()) if kind == "artist" else assess_opportunity(facts, institutions)
+        calculated = copy.deepcopy(result["styles"])
+        overrides = json.loads(record["overrides_json"]) if record else {}
+        legacy_history = []
+        if record is None:
+            previous = self.get_numeric_assessment(kind, entity_id, document)
+            if previous.get("actor", "ai") != "ai" and previous.get("status") == "current":
+                overrides = {r["style"]: {"row": r, "actor": previous["actor"], "source_signature": signature} for r in previous["styles"]}
+                legacy_history = previous.get("history", [])
+        for row in result["styles"]:
+            override = overrides.get(row["style"])
+            if override and override.get("source_signature") == signature:
+                row.update(override["row"], origin="admin_override")
+            else:
+                row["origin"] = "calculated"
+        existing_styles = {r["style"] for r in result["styles"]}
+        for style, override in overrides.items():
+            if style not in existing_styles and override.get("source_signature") == signature:
+                result["styles"].append({**override["row"], "origin": "admin_override"})
+        if kind == "opportunity":
+            for row in result["styles"]:
+                row["weight"] = 1 / len(result["styles"])
+        unresolved = []
+        for entry in facts.get("events", []):
+            name, style = entry.get("institution", ""), entry.get("style", "unknown")
+            if entry.get("kind") not in {"listed", "short_course", "award", "featured"} and name_key(name) not in {"", "unknown"} and institution_tier_for_storage(name, style, institutions) == "Unreviewed":
+                unresolved.append({"name": name, "style": style})
+        if kind == "opportunity":
+            for requirement in facts.get("requirements", []):
+                name, style = facts.get("company", "unknown"), requirement.get("style", "unknown")
+                if name_key(name) not in {"", "unknown"} and institution_tier_for_storage(name, style, institutions) == "Unreviewed":
+                    unresolved.append({"name": name, "style": style})
+        return {**result, "mode": "shadow", "version": EVIDENCE_VERSION,
+                "as_of": date.today().isoformat(),
+                "calculation_signature": hashlib.sha256(json.dumps([signature, facts, institutions, SCORING_CONFIG, date.today().isoformat()], sort_keys=True).encode()).hexdigest(),
+                "status": "outdated" if outdated else "current", "facts_status": facts.get("provenance", "unknown"),
+                "source_signature": signature, "calculated_styles": calculated, "facts": facts,
+                "unreviewed_institutions": [dict(t) for t in {tuple(sorted(i.items())) for i in unresolved}],
+                "history": json.loads(record["history_json"]) if record else legacy_history,
+                "stale_overrides": [key for key, value in overrides.items() if value.get("source_signature") != signature]}
+
+    def correct_evidence_assessment(self, kind: str, entity_id: str, rows: list[dict], document: dict, actor: str) -> dict:
+        current = self.get_evidence_assessment(kind, entity_id, document)
+        record = self.connection.execute("SELECT * FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
+        if record is None or current["status"] == "outdated":
+            self.save_scoring_facts(kind, entity_id, legacy_facts(document, kind), document)
+        overrides = json.loads(record["overrides_json"]) if record else {
+            r["style"]: {"row": r, "actor": actor, "source_signature": current["source_signature"]}
+            for r in current["styles"] if r.get("origin") == "admin_override"}
+        before = {r["style"]: r for r in current["styles"]}
+        calculated = {r["style"]: r for r in current["calculated_styles"]}
+        keys = ("score", "confidence", "importance", "reason", "evidence")
+        for raw in rows:
+            row = {**raw, "style": style_key(raw["style"])}
+            style = row["style"]
+            if all(row.get(k) == calculated.get(style, {}).get(k) for k in keys):
+                overrides.pop(style, None)
+            elif any(row.get(k) != before.get(style, {}).get(k) for k in keys):
+                overrides[style] = {"row": row, "actor": actor, "source_signature": current["source_signature"]}
+        # A removed style is an explicit unknown override, never silently restored.
+        for style in before.keys() - {style_key(r["style"]) for r in rows}:
+            overrides[style] = {"row": {**before[style], "score": None, "confidence": "unknown", "reason": "Admin removed this assessment"}, "actor": actor, "source_signature": current["source_signature"]}
+        history = [*current["history"], {"styles": current["styles"], "actor": actor, "assessed_at": _utc_now(),
+                   "version": EVIDENCE_VERSION, "calculation_signature": current["calculation_signature"]}][-20:]
+        self.connection.execute("UPDATE evidence_assessments SET overrides_json=?, history_json=? WHERE kind=? AND entity_id=?",
+                                (json.dumps(overrides), json.dumps(history), kind, entity_id))
+        self.connection.commit()
+        return self.get_evidence_assessment(kind, entity_id, document)
 
     def get_numeric_assessment(self, kind: str, entity_id: str, document: dict) -> dict:
         row = self.connection.execute("SELECT assessment_json FROM numeric_style_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
@@ -1796,6 +1947,13 @@ class StageVivaStorage:
                 match_json=excluded.match_json, updated_at=excluded.updated_at
         """, (artist_id, opportunity_id, json.dumps(match, ensure_ascii=False), _utc_now()))
         self.connection.commit()
+
+    def saved_match_score_for_user(self, user_id: str, opportunity_id: str) -> int | None:
+        row = self.connection.execute("""SELECT match_json FROM match_results
+            JOIN users ON users.artist_id=match_results.artist_id
+            WHERE users.id=? AND opportunity_id=?""", (user_id, opportunity_id)).fetchone()
+        score = json.loads(row[0]).get("overall", {}).get("match_score") if row else None
+        return score if type(score) is int else None
 
     def cached_match(self, artist_id: str, opportunity_id: str, signature: str) -> dict[str, Any] | None:
         row = self.connection.execute("""

@@ -43,10 +43,10 @@ class NumericStyleTest(unittest.TestCase):
         client.responses.create.return_value = Mock(output_text=json.dumps(raw))
         with patch("artist_intelligence.extract_cv_text", return_value="Three years of advanced ballet training"), patch("artist_intelligence.reserve_ai_request"):
             result = analyse_artist("synthetic.txt", client)
-        self.assertEqual(result[FIELD][0]["score"], 77)
+        self.assertNotIn(FIELD, result)
         self.assertEqual(client.responses.create.call_count, 2)
         for call in client.responses.create.call_args_list:
-            self.assertIn("all integers", call.kwargs["instructions"])
+            self.assertIn("Never assign numerical style scores", call.kwargs["instructions"])
 
     def test_scores_do_not_change_live_matching_signature(self):
         artist = {"identity": {"name": "Synthetic"}}
@@ -94,16 +94,18 @@ class NumericStyleApiTest(unittest.TestCase):
         storage.update_membership_tier(self.user_id, "admin")
         storage.close()
         path = f"/admin/style-assessments/artist/{self.user_id}"
-        with patch.object(api, "analyse_artist") as analyse, patch.object(api, "match_artist_to_opportunity") as match:
+        with patch.dict(api.os.environ, {"STAGEVIVA_ADMIN_EMAILS": "synthetic-cv@example.com"}), patch.object(api, "analyse_artist") as analyse, patch.object(api, "match_artist_to_opportunity") as match:
             response = self.client.put(path, headers=self.headers, json={"styles": [row(79)]})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(len(response.json()["history"]), 1)
+            corrected = self.client.put(f"/admin/style-assessments/opportunity/{opportunity_id}", headers=self.headers, json={"styles": [row(78)]})
+            self.assertEqual(corrected.status_code, 200)
             comparison = self.client.post("/admin/style-assessments/compare", headers=self.headers, json={"user_id": self.user_id, "opportunity_id": opportunity_id})
             self.assertEqual(comparison.status_code, 200, comparison.text)
             self.assertEqual(comparison.json()["styles"][0]["difference"], 1)
             analyse.assert_not_called(); match.assert_not_called()
-        invalid = self.client.put(path, headers=self.headers, json={"styles": [row(101)]})
-        self.assertEqual(invalid.status_code, 422)
+            invalid = self.client.put(path, headers=self.headers, json={"styles": [row(101)]})
+            self.assertEqual(invalid.status_code, 422)
 
     def test_material_edits_mark_scores_outdated_and_manual_corrections_survive_same_source_ai(self):
         storage, _ = self.prepare()

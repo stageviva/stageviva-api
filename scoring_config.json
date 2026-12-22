@@ -1,0 +1,20 @@
+{
+  "version": "evidence-scoring-v1",
+  "bases": {"listed": 20, "short_course": 30, "vocational": 58, "trainee": 60, "professional": 68, "soloist": 80, "principal": 90},
+  "institution_bonus": {"A": 12, "B": 6, "C": 0, "Unreviewed": 0},
+  "professional_year_bonus": 2,
+  "maximum_year_bonus": 10,
+  "featured_bonus": 4,
+  "award_bonus": 3,
+  "maximum_award_bonus": 6,
+  "company_requirements": {"A": 80, "B": 74, "C": 65, "Unreviewed": 65},
+  "role_adjustment": {"trainee": -12, "member": 0, "soloist": 12, "principal": 20, "unknown": 0},
+  "experience_requirements": {"trainee": 0, "member": 40, "soloist": 70, "principal": 85, "unknown": null},
+  "experience_bands": [[1, 40], [3, 55], [5, 70], [8, 85]],
+  "wording_requirements": {"basic": 30, "intermediate": 50, "advanced": 70, "excellent": 80, "exceptional": 90},
+  "style_weight": 0.7,
+  "experience_weight": 0.3,
+  "shortfall_range": 30,
+  "strong_fit": 85,
+  "possible_fit": 65
+}
