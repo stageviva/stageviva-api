@@ -90,6 +90,17 @@ def merge_opportunity_updates(opportunity: dict[str, Any], updates: dict[str, An
             target = _document_text(result, "source", "official_url")
         if target != pathway.get("target"):
             review["previous_pathway"] = review.pop("pathway")
+    # Refresh the route after an intentional admin edit without overriding
+    # the role assessment or any remaining source conflicts.
+    from opportunity_quality import VALID, application_from_fields
+    from opportunity_publication import prepare_publication
+    application_changed = any(_document_text(result, *path) != _document_text(opportunity, *path)
+        for path in (("application", "email"), ("application", "application_url"), ("source", "official_url")))
+    if application_changed:
+        result.setdefault("stageviva_admin", {})["application_edited"] = True
+    if review.get("decision") == VALID and application_changed:
+        review["pathway"] = application_from_fields(result)
+        result = prepare_publication(result)
     if updates.get("review_confirmed"):
         from opportunity_quality import confirm_editorial_review
         confirm_editorial_review(result)

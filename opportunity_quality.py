@@ -157,9 +157,18 @@ def review_reason(opportunity: dict) -> str | None:
 
 def confirm_editorial_review(opportunity: dict) -> None:
     """Record the administrator's explicit confirmation of role and application."""
+    pathway = application_from_fields(opportunity)
+    review = opportunity.setdefault("stageviva_review", {})
+    review.setdefault("original_decision", review.get("decision"))
+    review.setdefault("original_pathway", review.get("pathway"))
+    review.update(decision=VALID, pathway=pathway, editor_confirmed=True, ready_for_publication=True, blocking_reasons=[])
+
+
+def application_from_fields(opportunity: dict) -> dict:
+    """Use an application email, apply URL, or supplied company website."""
     email = str(value_at(opportunity, "application", "email") or "").strip()
     url = str(value_at(opportunity, "application", "application_url") or "").strip()
-    if url in {"", "unknown"}:
+    if not (safe_application_url(url) or safe_official_website(url)):
         url = str(value_at(opportunity, "source", "official_url") or "").strip()
     # Keep a valid website fallback instead of erasing it on confirmation.
     previous = application_pathway(opportunity)
@@ -170,7 +179,4 @@ def confirm_editorial_review(opportunity: dict) -> None:
         pathway = {"kind": "relevant_listing", "target": url}
     elif not pathway and safe_official_website(url):
         pathway = {"kind": "official_website", "target": url}
-    review = opportunity.setdefault("stageviva_review", {})
-    review.setdefault("original_decision", review.get("decision"))
-    review.setdefault("original_pathway", review.get("pathway"))
-    review.update(decision=VALID, pathway=pathway, editor_confirmed=True, ready_for_publication=True, blocking_reasons=[])
+    return pathway

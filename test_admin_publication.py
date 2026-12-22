@@ -1,0 +1,62 @@
+import json
+import unittest
+from unittest.mock import patch
+import api
+import test_api as base
+from test_opportunity_imports import ready
+from opportunity_publication import prepare_publication
+from opportunity_quality import application_pathway
+from opportunity_review import publication_issues
+from storage import merge_opportunity_updates
+
+
+class AdminPublicationTest(unittest.TestCase):
+    setUp = base.ApiTest.setUp
+    tearDown = base.ApiTest.tearDown
+    register = base.ApiTest.register
+
+    def test_email_only_publish_and_hidden_incomplete_save(self):
+        token = self.register('admin-publish@example.org', 'Owner')
+        headers = {'Authorization': f'Bearer {token}'}
+        with patch.dict(api.os.environ, {'STAGEVIVA_ADMIN_EMAILS': 'admin-publish@example.org'}), patch.object(api, '_start_import_worker'):
+            body = {'title':'Company contemporary dancers', 'role_summary':'Contract', 'description':'Paid professional dance employment with a contemporary company.', 'application_email':'casting@company.org', 'visible':True}
+            response = self.client.post('/admin/opportunities', headers=headers, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            oid = response.json()['id']
+            item = self.client.get('/admin/opportunities', headers=headers).json()[0]
+            self.assertEqual(item['publication_issues'], [])
+            self.assertEqual(item['application_email'], 'casting@company.org')
+            self.assertEqual(item['listing_url'], '')
+            draft = self.client.post('/admin/opportunities', headers=headers, json={'title':'Unfinished company dancers', 'visible':False})
+            self.assertEqual(draft.status_code, 201, draft.text)
+            blocked = self.client.patch('/admin/opportunities/'+draft.json()['id'], headers=headers, json={'visible':True})
+            self.assertEqual(blocked.status_code, 422)
+            self.assertIn('description', str(blocked.json()))
+            saved = self.client.patch('/admin/opportunities/'+oid, headers=headers, json={'visible':False,'description':''})
+            self.assertEqual(saved.status_code, 200, saved.text)
+
+    def test_reference_is_retained_even_when_role_needs_review(self):
+        document = ready()
+        document['stageviva_review'].update(decision='NEEDS_REVIEW',pathway={})
+        fixed = prepare_publication(document, 'https://company.org/')
+        self.assertEqual(fixed['source']['official_url']['value'], 'https://company.org/')
+        self.assertNotEqual(fixed['stageviva_review']['decision'], 'VALID_DANCER_OPPORTUNITY')
+        confirmed = merge_opportunity_updates(fixed, {'review_confirmed':True})
+        self.assertTrue(application_pathway(confirmed))
+
+    def test_changing_only_application_does_not_clear_role_conflicts(self):
+        document = ready()
+        document['stageviva_review'].update(pathway={},conflicts=['Two different deadlines'])
+        fixed = merge_opportunity_updates(document, {'application_email':'casting@company.org'})
+        self.assertEqual(application_pathway(fixed)['kind'], 'email')
+        self.assertIn('source_conflict', [v['code'] for v in publication_issues(fixed)])
+
+    def test_current_import_message_does_not_repeat_missing_website(self):
+        from opportunity_imports import ImportQueue
+        document = ready()
+        document['stageviva_review'].update(decision='NEEDS_REVIEW',pathway={})
+        job = dict(id='one',source_url='',status='review',message='Old message: add a website',opportunity_id='op',matching_status='',created_at=1,updated_at=2,reference_url='https://company.org/',opportunity_json=json.dumps(document),caption='',source_complete=1,images_json='[]')
+        public = ImportQueue.public(job)
+        self.assertNotIn('Old message', public['message'])
+        self.assertNotIn('Add an application email OR', public['message'])
+        self.assertIn('Confirm', public['message'])

@@ -243,7 +243,7 @@ class ImportQueue:
             ORDER BY updated_at DESC LIMIT 30""", (owner_id,)).fetchall()
         results = []
         for row in rows:
-            job = self.public(dict(row))
+            job = self.public(self._latest(dict(row)))
             published = job["status"] == "published"
             title = job["title"] if job["title"] and job["title"] != "unknown" else "Opportunity"
             results.append({"id": row["id"], "opportunity_id": job["opportunity_id"],
@@ -275,34 +275,13 @@ class ImportQueue:
 
     @staticmethod
     def public(job):
-        opportunity = complete_source_facts(json.loads(job["opportunity_json"] or "{}"))
-        notes = []
-        review = opportunity.get("stageviva_review", {})
-        if job["status"] == "review":
-            for key, label in (("opportunity_type", "opportunity type"), ("description", "description")):
-                if str(value_at(opportunity, "identity", key) or "").strip().casefold() in {"", "unknown", "not specified", "n/a"}:
-                    notes.append(f"A clear {label} could not be produced from this material. Add the full announcement or a clearer screenshot, then reanalyse.")
-            for key, label in (("title", "job title"), ("organisation", "employer name")):
-                if key == "organisation" and review.get("required_content_version") == "complete-opportunity-v1":
-                    continue
-                if str(value_at(opportunity, "identity", key) or "").strip().casefold() in {"", "unknown", "not specified", "n/a"}:
-                    notes.append(f"The {label} was not captured. Add the missing announcement text below and reanalyse.")
-            if not application_pathway(opportunity):
-                notes.append("Add the official website/application link below, or the application email and instructions, then reanalyse.")
-            if review.get("decision") != VALID:
-                notes.append("The dancer role needs confirmation against the source.")
-            if review.get("conflicts"):
-                notes.append("Conflicting source details need checking.")
-            if review.get("research_error") and review_reason(opportunity) == "unverified_application":
-                notes.append("A linked website could not be read or verified.")
-            if review_reason(opportunity) == "unverified_application":
-                notes.append("No application method or official website was verified.")
-            if review.get("blocking_reasons"):
-                notes.append("Missing information: " + ", ".join(value.replace("_", " ") for value in review["blocking_reasons"]) + ".")
-            if publication_reason(opportunity) == "needs_information" and not review.get("blocking_reasons"):
-                notes.append(f"Extraction confidence is {opportunity.get('overall_confidence', 'unknown').replace('_', ' ')}.")
+        opportunity = prepare_publication(json.loads(job["opportunity_json"] or "{}"), job.get("reference_url", ""))
+        from opportunity_review import publication_issues
+        issues = publication_issues(opportunity) if job["status"] == "review" else []
+        notes = [issue["message"] for issue in issues]
+        current_message = (" ".join(notes) or "The source needs a final check. Open the saved opportunity to review and publish.") if job["status"] == "review" else job["message"]
         return {key: job[key] for key in ("id", "source_url", "status", "message", "opportunity_id", "matching_status", "created_at", "updated_at")} | {
-            "message": (job["message"] + " " + " ".join(notes)).strip(),
+            "message": current_message, "publication_issues": issues,
             "source_url": "" if screenshot_source(job["source_url"]) else job["source_url"],
             "reference_url": job["reference_url"],
             "title": value_at(opportunity, "identity", "title") or "",
@@ -311,17 +290,19 @@ class ImportQueue:
             "failure_code": job.get("failure_code", ""), "failure_stage": job.get("failure_stage", ""), "failure_type": job.get("failure_type", ""),
         }
 
+    def _latest(self, job):
+        current = self.storage.get_opportunity_for_admin(job["opportunity_id"]) if job["opportunity_id"] else None
+        if current and job["status"] in {"review", "published"}:
+            job["opportunity_json"] = json.dumps(current["opportunity"])
+            if current["visible"]:
+                job.update(status="published", message="Published. Matching may still be preparing.", matching_status="")
+            elif current.get("hidden_reason") not in {"needs_verification", "unverified_application", "needs_information", "source_conflict"}:
+                job.update(status="hidden", message="Hidden by an administrator. Open the saved opportunity to edit or publish it.", matching_status="")
+        return job
+
     def list(self, owner_id: str):
-        results = []
-        for row in self.db.execute("SELECT * FROM opportunity_imports WHERE owner_id=? ORDER BY created_at DESC LIMIT 100", (owner_id,)).fetchall():
-            job = dict(row)
-            current = self.storage.opportunity_by_listing_url(job["source_url"]) if job["opportunity_id"] else None
-            if current and job["status"] == "review" and current["visible"]:
-                job.update(status="published", message="Published after review.", matching_status="")
-            elif current and job["status"] == "published" and not current["visible"]:
-                job.update(status="review", message="Hidden after review. Open the saved opportunity to check it.", matching_status="")
-            results.append(self.public(job))
-        return results
+        return [self.public(self._latest(dict(row))) for row in self.db.execute(
+            "SELECT * FROM opportunity_imports WHERE owner_id=? ORDER BY created_at DESC LIMIT 100", (owner_id,)).fetchall()]
 
     def enqueue(self, owner_id: str, request_id: str, url: str, caption: str, complete: bool, images: list[bytes], reference_url: str = ""):
         url = canonical_source(url) if url.strip() else ""

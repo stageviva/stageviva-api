@@ -69,6 +69,13 @@ def _application_emails(text):
 
 def prepare_publication(opportunity: dict, reference_url: str = "") -> dict:
     result = copy.deepcopy(complete_source_facts(opportunity))
+    # Retain a supplied website even when the role still needs an admin decision.
+    if reference_url and safe_official_website(reference_url) and not safe_official_website(str(value_at(result, "source", "official_url") or "")):
+        result.setdefault("source", {})["official_url"] = {"value": reference_url, "evidence": ["Website supplied with announcement: " + reference_url], "confidence": "high"}
+    if result.get("stageviva_admin", {}).get("application_edited") and result.get("stageviva_review", {}).get("decision") == VALID:
+        from opportunity_quality import application_from_fields
+        result["stageviva_review"]["pathway"] = application_from_fields(result)
+        return _resolved_application(result, recovered=bool(application_pathway(result)))
     _recover_role_evidence(result)
     review = result.get("stageviva_review", {})
     if review.get("decision") != VALID:

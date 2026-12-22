@@ -145,7 +145,7 @@ class PublicationPolicyTest(unittest.TestCase):
         confirm_editorial_review(merged)
         self.assertEqual(application_pathway(merged)["kind"], "official_website")
         changed = merge_opportunity_updates(document, {"official_url": "https://company.org/new-audition"})
-        self.assertEqual(application_pathway(changed), {})
+        self.assertEqual(application_pathway(changed)["target"], "https://company.org/new-audition")
         approved = merge_opportunity_updates(document, {"official_url": "https://new-company.org/", "review_confirmed": True})
         self.assertEqual(application_pathway(approved), {"kind": "official_website", "target": "https://new-company.org/"})
 

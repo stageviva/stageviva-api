@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 import re
 import secrets
 import hmac
@@ -86,6 +87,8 @@ from opportunity_presentation import (
 )
 from push_notifications import deliver_pending_push_notifications, public_vapid_key, send_test_push_notification
 from source_registry import get_active_sources
+from opportunity_publication import prepare_publication
+from opportunity_review import publication_issues
 from storage import StageVivaStorage, merge_opportunity_updates
 
 load_dotenv()
@@ -207,12 +210,13 @@ class AdminOpportunityUpdateRequest(BaseModel):
 
 class AdminManualOpportunityRequest(BaseModel):
     title: str = Field(min_length=3, max_length=300)
-    organisation: str = Field(min_length=1, max_length=240)
-    role_summary: str = Field(min_length=1, max_length=500)
-    location: str = Field(min_length=1, max_length=240)
-    deadline: str = Field(min_length=1, max_length=120)
-    official_url: str = Field(min_length=8, max_length=2048)
-    contract_type: str = Field(min_length=1, max_length=240)
+    organisation: str = Field(default="Not specified", max_length=240)
+    role_summary: str = Field(default="", max_length=500)
+    location: str = Field(default="Not specified", max_length=240)
+    deadline: str = Field(default="Not specified", max_length=120)
+    official_url: str = Field(default="", max_length=2048)
+    contract_type: str = Field(default="Not specified", max_length=240)
+    application_email: str = Field(default="", max_length=320)
     description: str = Field(default="", max_length=3000)
     country: str = Field(default="unknown", max_length=120)
     track: str = Field(default="contract", pattern="^(contract|agency|apprenticeship)$")
@@ -2176,9 +2180,9 @@ def get_opportunity(
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Opportunity not found.")
 
 
-def _admin_opportunity_view(item: dict[str, Any]) -> dict[str, Any]:
+def _admin_opportunity_view(item: dict[str, Any], reference_url: str = "") -> dict[str, Any]:
     """Flatten the current structured record so every editable field is pre-filled."""
-    opportunity = complete_source_facts(item["opportunity"])
+    opportunity = prepare_publication(item["opportunity"], reference_url)
     official_url = next((value for value in (
         field_value(opportunity, "application", "application_url"),
         field_value(opportunity, "source", "official_url"), item["listing_url"],
@@ -2191,7 +2195,8 @@ def _admin_opportunity_view(item: dict[str, Any]) -> dict[str, Any]:
         "location": field_value(opportunity, "location", "city"),
         "deadline": field_value(opportunity, "dates", "application_deadline"),
         "official_url": official_url,
-        "listing_url": "" if screenshot_source(item["listing_url"]) else item["listing_url"],
+        "listing_url": item["listing_url"] if public_url(item["listing_url"]) else "",
+        "publication_issues": publication_issues(opportunity),
         "contract_type": field_value(opportunity, "contract_and_compensation", "contract_type"),
         "description": field_value(opportunity, "identity", "description"),
         "country": field_value(opportunity, "location", "country"),
@@ -2223,14 +2228,15 @@ def _admin_opportunity_view(item: dict[str, Any]) -> dict[str, Any]:
 def _validate_admin_opportunity(
     opportunity: dict[str, Any], storage: StageVivaStorage, *, item: dict[str, Any], exclude_id: str | None = None,
 ) -> None:
-    if reason := review_reason(opportunity):
-        guidance = {
-            "unverified_application": "Add an application email or official website in Application, then confirm the source under Visibility before publishing.",
-            "needs_verification": "Check the job title and employer against the source, add any missing application details, then confirm the source under Visibility. You can also add information to the saved import and reanalyse it.",
-            "non_dancer_opportunity": "This announcement has not been identified as a dancer opportunity. Check the actual role against the source.",
-        }.get(reason, reason.replace('_', ' '))
+    # Structured manual approval must never bypass the advertised-role policy.
+    policy_document = {key: value for key, value in opportunity.items() if key != "stageviva_review"}
+    if is_non_performer_opportunity(policy_document):
+        raise HTTPException(status_code=422, detail="StageViva only lists performing and modelling roles, not management, teaching or backstage vacancies.")
+    if is_school_or_training_opportunity(policy_document):
+        raise HTTPException(status_code=422, detail="School, course and general training adverts cannot be published in StageViva.")
+    if issues := publication_issues(opportunity):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            detail=guidance)
+                            detail={"message": " ".join(issue["message"] for issue in issues), "issues": issues})
     if is_non_performer_opportunity(opportunity):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="StageViva only lists performing and modelling roles, not management, teaching or backstage vacancies.")
@@ -2373,7 +2379,11 @@ def admin_import_screenshot(job_id: str, index: int, admin: AdminUser, storage: 
 @app.get("/admin/opportunities")
 def admin_list_opportunities(admin: AdminUser, storage: Storage) -> list[dict[str, Any]]:
     """Moderation queue, including hidden listings and all editable details."""
-    return [_admin_opportunity_view(item) for item in storage.list_all_opportunities()]
+    ImportQueue(storage, IMPORTS_DIR)
+    references = {row["opportunity_id"]: row["reference_url"] for row in storage.connection.execute(
+        "SELECT opportunity_id, reference_url FROM opportunity_imports WHERE opportunity_id IS NOT NULL AND reference_url != '' ORDER BY created_at"
+    ).fetchall()}
+    return [_admin_opportunity_view(item, references.get(item["id"], "")) for item in storage.list_all_opportunities()]
 
 
 @app.get("/admin/operations")
@@ -2579,10 +2589,15 @@ def admin_update_opportunity(
     if payload.categories is not None and any(value not in OPPORTUNITY_CATEGORIES for value in payload.categories):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="One or more opportunity filters are not supported.")
-    if payload.official_url is not None and not (safe_application_url(payload.official_url.strip()) or safe_official_website(payload.official_url.strip())):
+    if payload.official_url and not (safe_application_url(payload.official_url.strip()) or safe_official_website(payload.official_url.strip())):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="Use the official http(s) listing URL.")
-    candidate = merge_opportunity_updates(existing["opportunity"], fields)
+    ImportQueue(storage, IMPORTS_DIR)
+    reference = storage.connection.execute("SELECT reference_url FROM opportunity_imports WHERE opportunity_id=? AND reference_url != '' ORDER BY created_at DESC LIMIT 1", (opportunity_id,)).fetchone()
+    base = prepare_publication(existing["opportunity"], reference["reference_url"] if reference else "")
+    candidate = merge_opportunity_updates(base, fields)
+    # Persist exactly the document that passed validation, including a recovered website.
+    fields["opportunity"] = candidate
     effective_visible = payload.visible if payload.visible is not None else existing["visible"]
     if effective_visible:
         _validate_admin_opportunity(candidate, storage, item=existing, exclude_id=opportunity_id)
@@ -2656,7 +2671,7 @@ def admin_analyse_opportunity_url(
 def admin_add_opportunity(
     payload: AdminManualOpportunityRequest, admin: AdminUser, storage: Storage,
 ) -> dict[str, Any]:
-    if not (safe_application_url(payload.official_url.strip()) or safe_official_website(payload.official_url.strip())):
+    if payload.official_url.strip() and not (safe_application_url(payload.official_url.strip()) or safe_official_website(payload.official_url.strip())):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="Use the official http(s) listing URL.")
     opportunity = payload.opportunity or {
@@ -2678,11 +2693,15 @@ def admin_add_opportunity(
         "country": payload.country.strip(), "deadline": payload.deadline.strip(),
         "official_url": payload.official_url.strip(), "contract_type": payload.contract_type.strip(),
         "description": payload.description.strip(), "track": payload.track,
-        "categories": payload.categories,
+        "categories": payload.categories, "application_email": payload.application_email if "application_email" in payload.model_fields_set else field_value(opportunity, "application", "email"),
         "review_confirmed": payload.review_confirmed,
     })
+    if not opportunity.get("stageviva_review"):
+        from opportunity_quality import VALID, application_from_fields
+        opportunity["stageviva_review"] = {"decision": VALID, "required_content_version": "complete-opportunity-v1", "ready_for_publication": True, "pathway": application_from_fields(opportunity)}
+    listing_identity = payload.official_url.strip() or f"stageviva-manual://{uuid.uuid4()}"
     item = DiscoveredOpportunity(
-        payload.title.strip(), payload.official_url.strip(), "StageViva manual review",
+        payload.title.strip(), listing_identity, "StageViva manual review",
         payload.official_url.strip(), "manual", description=payload.description.strip(),
     )
     if any(value not in OPPORTUNITY_CATEGORIES for value in payload.categories):
