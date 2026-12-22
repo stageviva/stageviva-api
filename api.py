@@ -2180,12 +2180,34 @@ def get_opportunity(
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Opportunity not found.")
 
 
+def _prepare_admin_opportunity(item: dict[str, Any], reference_url: str = "") -> dict[str, Any]:
+    """Use exactly the application destination displayed in the admin editor.
+
+    Legacy discoveries may retain their only application link as listing_url.
+    Reading remains non-mutating; a later explicit save persists this candidate.
+    """
+    from opportunity_quality import application_from_fields, normalize_application_url
+    opportunity = prepare_publication(item["opportunity"], reference_url)
+    if application_from_fields(opportunity) or opportunity.get("stageviva_admin", {}).get("application_edited"):
+        return opportunity
+    # Do not silently replace an explicit, invalid application destination.
+    current = str(field_value(opportunity, "application", "application_url") or "").strip()
+    if current.casefold() not in {"", "unknown", "not specified", "n/a"}:
+        return opportunity
+    link = normalize_application_url(item.get("listing_url", ""))
+    if not (safe_application_url(link) or safe_official_website(link)):
+        return opportunity
+    existing = opportunity.setdefault("application", {}).get("application_url")
+    opportunity["application"]["application_url"] = {**(existing if isinstance(existing, dict) else {}), "value": link}
+    return prepare_publication(opportunity)
+
+
 def _admin_opportunity_view(item: dict[str, Any], reference_url: str = "") -> dict[str, Any]:
     """Flatten the current structured record so every editable field is pre-filled."""
-    opportunity = prepare_publication(item["opportunity"], reference_url)
+    opportunity = _prepare_admin_opportunity(item, reference_url)
     official_url = next((value for value in (
         field_value(opportunity, "application", "application_url"),
-        field_value(opportunity, "source", "official_url"), item["listing_url"],
+        field_value(opportunity, "source", "official_url"),
     ) if public_url(value)), "")
     return {
         "opportunity_id": item["id"],
@@ -2596,7 +2618,7 @@ def admin_preview_opportunity(opportunity_id: str, payload: AdminOpportunityUpda
     if not existing:
         raise HTTPException(status_code=404, detail="Opportunity not found.")
     fields = payload.model_dump(exclude={"visible"}, exclude_none=True)
-    candidate = prepare_publication(merge_opportunity_updates(existing["opportunity"], fields))
+    candidate = _prepare_admin_opportunity({**existing, "opportunity": merge_opportunity_updates(existing["opportunity"], fields)})
     return opportunity_detail({"opportunity_id": opportunity_id, "opportunity": candidate, "match": {}, "listing_url": existing["listing_url"]})
 
 
@@ -2625,8 +2647,7 @@ def admin_update_opportunity(
                             detail="Use the official http(s) listing URL.")
     ImportQueue(storage, IMPORTS_DIR)
     reference = storage.connection.execute("SELECT reference_url FROM opportunity_imports WHERE opportunity_id=? AND reference_url != '' ORDER BY created_at DESC LIMIT 1", (opportunity_id,)).fetchone()
-    base = prepare_publication(existing["opportunity"], reference["reference_url"] if reference else "")
-    candidate = merge_opportunity_updates(base, fields)
+    candidate = _prepare_admin_opportunity({**existing, "opportunity": merge_opportunity_updates(existing["opportunity"], fields)}, reference["reference_url"] if reference else "")
     # Persist exactly the document that passed validation, including a recovered website.
     fields["opportunity"] = candidate
     effective_visible = payload.visible if payload.visible is not None else existing["visible"]

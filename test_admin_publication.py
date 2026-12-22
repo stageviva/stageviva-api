@@ -97,3 +97,48 @@ class AdminPublicationTest(unittest.TestCase):
         self.assertEqual(self.client.delete(path, headers=headers).status_code, 403)
         self.assertEqual(self.client.post(path+'/restore', headers=headers).status_code, 403)
         self.assertEqual(self.client.post(path+'/preview', headers=headers, json={}).status_code, 403)
+
+    def test_listing_link_shown_by_editor_is_persisted_by_publish_without_retyping(self):
+        from opportunity_discovery import DiscoveredOpportunity
+        token = self.register('admin-listing@example.org', 'Owner')
+        headers = {'Authorization': f'Bearer {token}'}
+        url = 'https://allcasting.com/castingcall/327583'
+        document = ready()
+        document['stageviva_review'].update(pathway={}, blocking_reasons=['application_missing'], ready_for_publication=False)
+        document['application'] = {'application_url': {'value':'unknown'}, 'email': {'value':'unknown'}}
+        storage = api.StageVivaStorage(api.DATABASE_PATH)
+        oid = storage.upsert_opportunity(DiscoveredOpportunity('Company dancers', url, 'Synthetic casting source', url, 'dance'), document, hidden_reason='unverified_application')
+        storage.close()
+        with patch.dict(api.os.environ, {'STAGEVIVA_ADMIN_EMAILS': 'admin-listing@example.org'}):
+            record = self.client.get('/admin/opportunities', headers=headers).json()[0]
+            self.assertEqual(record['official_url'], url)
+            self.assertEqual(record['publication_issues'], [])
+            self.assertEqual(record['opportunity']['application']['application_url']['value'], url)
+            preview = self.client.post('/admin/opportunities/'+oid+'/preview', headers=headers, json={})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.json()['application']['url'], url)
+            storage = api.StageVivaStorage(api.DATABASE_PATH)
+            self.assertEqual(storage.get_opportunity_for_admin(oid)['opportunity']['application']['application_url']['value'], 'unknown')
+            storage.close()
+            response = self.client.patch('/admin/opportunities/'+oid, headers=headers, json={'visible':True, 'opportunity': document, 'title':'Company contemporary dancers'})
+            self.assertEqual(response.status_code, 200, response.text)
+        storage = api.StageVivaStorage(api.DATABASE_PATH)
+        saved = storage.get_opportunity_for_admin(oid)
+        self.assertTrue(saved['visible'])
+        self.assertEqual(application_pathway(saved['opportunity'])['target'], url)
+        storage.close()
+
+    def test_listing_fallback_does_not_replace_an_explicit_link_or_confirm_role(self):
+        document = ready()
+        document['stageviva_review'].update(pathway={}, decision='NEEDS_REVIEW')
+        document['application'] = {'application_url': {'value':'unknown'}}
+        result = api._prepare_admin_opportunity({'opportunity': document, 'listing_url':'https://allcasting.com/castingcall/327583'})
+        self.assertEqual(result['stageviva_review']['decision'], 'NEEDS_REVIEW')
+        self.assertIn('role_review', [issue['code'] for issue in publication_issues(result)])
+        document['application']['application_url']['value'] = 'broken explicit link'
+        result = api._prepare_admin_opportunity({'opportunity': document, 'listing_url':'https://allcasting.com/castingcall/327583'})
+        self.assertEqual(result['application']['application_url']['value'], 'broken explicit link')
+        for url in ('https://allcasting.com/', 'https://127.0.0.1/apply', 'https://example.org/login'):
+            document['application']['application_url']['value'] = 'unknown'
+            result = api._prepare_admin_opportunity({'opportunity': document, 'listing_url':url})
+            self.assertEqual(result['application']['application_url']['value'], 'unknown')
