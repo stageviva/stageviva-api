@@ -294,8 +294,9 @@ class EvidenceApiTest(unittest.TestCase):
         oid = self.prepare()
         for tier in ("free", "pro", "admin"):
             store = StageVivaStorage(self.database); store.update_membership_tier(self.user_id, tier); store.close()
-            for path in (f"/admin/style-assessments/artist/{self.user_id}", f"/admin/style-assessments/opportunity/{oid}", "/admin/scoring-institutions"):
+            for path in (f"/admin/style-assessments/artist/{self.user_id}", f"/admin/style-assessments/opportunity/{oid}", "/admin/scoring-institutions", "/admin/scoring-backfill"):
                 self.assertEqual(self.client.get(path, headers=self.headers).status_code, 403)
+            self.assertEqual(self.client.post("/admin/scoring-backfill", headers=self.headers).status_code, 403)
         response = self.client.get("/me/artist-dna", headers=self.headers)
         self.assertNotIn(FACTS_FIELD, response.text)
         self.assertNotIn("numeric_style_assessment", response.text)

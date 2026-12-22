@@ -94,6 +94,8 @@ class ResearchGroundingTest(unittest.TestCase):
 
 class ResearchQueueTest(unittest.TestCase):
     def setUp(self):
+        allowance = patch.object(research, "background_allowance_available", return_value=True)
+        allowance.start(); self.addCleanup(allowance.stop)
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "fixture.db"
         self.store = StageVivaStorage(self.path); self.addCleanup(self.store.close)

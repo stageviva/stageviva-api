@@ -1,0 +1,160 @@
+"""Offline migration and numerical company-baseline regressions."""
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import scoring_backfill as backfill
+import institution_research as research
+from evidence_scoring import assess_opportunity, FACTS_FIELD
+from storage import StageVivaStorage
+from test_evidence_scoring import facts, event, audition
+from test_institution_research import rating, client_for, fetch
+from opportunity_discovery import DiscoveredOpportunity
+
+
+class CompanyScoreTest(unittest.TestCase):
+    def test_company_scores_are_continuous_separate_styles_with_role_adjustments(self):
+        institution = {"name": "Royal Ballet School", "aliases": [], "tiers": {"classical_ballet": "A"},
+                       "style_metadata": {"classical_ballet": {"company_score": 87}}}
+        self.assertEqual(assess_opportunity(audition(), [institution])["styles"][0]["score"], 87)
+        self.assertEqual(assess_opportunity({**audition(), "role": "trainee"}, [institution])["styles"][0]["score"], 75)
+        self.assertEqual(assess_opportunity({**audition(), "role": "principal"}, [institution])["styles"][0]["score"], 100)
+        other = audition(); other["requirements"][0]["style"] = "contemporary"
+        self.assertEqual(assess_opportunity(other, [institution])["styles"][0]["score"], 65)
+
+    @patch.object(research, "reserve_ai_request")
+    def test_company_score_requires_company_identity_and_two_verified_domains(self, reserve):
+        for kind, score, expected in (("company", 87, 87), ("school", 87, None), ("company", 101, None), ("company", True, None)):
+            row = rating(institution_kind=kind, company_score=score)
+            result = research.research_institution("Fictional Company", ["ballet"], client=client_for([row]), fetcher=fetch)
+            self.assertEqual(result[0]["company_score"], expected)
+        row = rating(tier="C", institution_kind="company", company_score=78)
+        row["evidence"] = row["evidence"][:1]
+        self.assertIsNone(research.research_institution("Fictional Company", ["ballet"], client=client_for([row]), fetcher=fetch)[0]["company_score"])
+
+
+class BackfillTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "test.db"
+        self.store = StageVivaStorage(self.path); self.addCleanup(self.store.close)
+        self.user = self.store.create_user("fictional@example.com", "unused", "Fictional")
+        self.uid = self.user["id"]
+        self.store.upsert_artist_for_user(self.uid, {"identity": {"name": "Fictional"}, "training": [{"institution": "Fictional School"}], "career": {}})
+        self.cv = Path(self.temp.name) / "cv.txt"
+        self.cv.write_text("Full-time vocational ballet and contemporary training at Royal Ballet School", encoding="utf-8")
+        allowance = patch.object(backfill, "background_allowance_available", return_value=True)
+        allowance.start(); self.addCleanup(allowance.stop)
+
+    def run_job(self, extractor=None):
+        return backfill.process_next(self.path, lambda _: self.cv, extractor=extractor or Mock(return_value=facts([event()])))
+
+    def test_idempotent_queue_preserves_public_data_and_upload_allowance(self):
+        before = self.store.get_artist_for_user(self.uid)
+        backfill.enqueue_all(self.store); backfill.enqueue_all(self.store)
+        self.assertEqual(backfill.status(self.store)["total"], 1)
+        self.assertTrue(self.run_job())
+        self.assertFalse(self.run_job())
+        self.assertEqual(self.store.get_artist_for_user(self.uid), before)
+        self.assertEqual(self.store.connection.execute("SELECT COUNT(*) FROM cv_upload_events").fetchone()[0], 0)
+        assessment = self.store.get_evidence_assessment("artist", self.uid, before["dna"])
+        self.assertEqual(assessment["styles"][0]["score"], 70)
+        self.assertEqual(backfill.status(self.store)["counts"], {"complete": 1})
+
+    def test_source_change_midflight_discards_stale_result(self):
+        backfill.enqueue_all(self.store)
+        def change(source, kind):
+            self.cv.write_text("Different CV source now supersedes the pending extraction.", encoding="utf-8")
+            return facts([event()])
+        self.run_job(change)
+        self.assertEqual(backfill.status(self.store)["counts"], {"superseded": 1})
+        self.assertIsNone(self.store.connection.execute("SELECT 1 FROM evidence_assessments WHERE entity_id=?", (self.uid,)).fetchone())
+
+    def test_failure_does_not_repeat_a_paid_call_or_expose_error_text(self):
+        backfill.enqueue_all(self.store)
+        fake = Mock(side_effect=RuntimeError("SECRET provider message"))
+        self.run_job(fake); self.run_job(fake)
+        self.assertEqual(fake.call_count, 1)
+        self.assertNotIn("SECRET", json.dumps(backfill.status(self.store)))
+
+    def test_exhausted_budget_does_not_claim_a_job(self):
+        backfill.enqueue_all(self.store)
+        with patch.object(backfill, "background_allowance_available", return_value=False):
+            self.assertFalse(self.run_job())
+        self.assertEqual(backfill.status(self.store)["counts"], {"queued": 1})
+
+    def test_owner_numeric_override_survives_private_reanalysis(self):
+        document = backfill.document_for(self.store, "artist", self.uid)
+        self.store.correct_evidence_assessment("artist", self.uid, [{"style": "classical_ballet", "score": 77,
+            "reason": "Owner reviewed evidence", "evidence": ["Confirmed vocational ballet training"],
+            "confidence": "moderate", "importance": "not_applicable"}], document, "owner")
+        backfill.enqueue_all(self.store)
+        self.run_job()
+        result = self.store.get_evidence_assessment("artist", self.uid, document)
+        self.assertEqual(result["styles"][0]["score"], 77)
+
+    def test_account_deletion_removes_pending_jobs_and_cannot_recreate_profile(self):
+        backfill.enqueue_all(self.store)
+        self.store.delete_user_account(self.uid)
+        self.assertEqual(backfill.status(self.store)["total"], 0)
+        self.assertFalse(self.run_job())
+
+    def test_existing_opportunity_uses_archived_source_without_republishing(self):
+        item = DiscoveredOpportunity(source_name="Fictional", source_url="https://example.test", category="dance", title="Ballet dancer", listing_url="https://example.test/audition")
+        document = {"identity": {"title": {"value": "Ballet dancer"}}, "stageviva_review": {"sources": [{"text": "Seeking ballet dancers for a company contract"}]}}
+        oid = self.store.upsert_opportunity(item, document)
+        before = self.store.connection.execute("SELECT opportunity_json,visible,updated_at FROM opportunities WHERE id=?", (oid,)).fetchone()
+        backfill.enqueue_all(self.store)
+        self.run_job()
+        extractor = Mock(return_value=audition())
+        self.run_job(extractor)
+        self.assertIn("Seeking ballet dancers", extractor.call_args.args[0])
+        after = self.store.connection.execute("SELECT opportunity_json,visible,updated_at FROM opportunities WHERE id=?", (oid,)).fetchone()
+        self.assertEqual(tuple(before), tuple(after))
+        assessment = self.store.get_evidence_assessment("opportunity", oid, document)
+        self.assertIsNotNone(assessment["styles"][0]["score"])
+
+    def test_restart_recovers_expired_lease(self):
+        backfill.enqueue_all(self.store)
+        self.store.connection.execute("UPDATE scoring_backfill_jobs SET status='running',token='old',lease_until=0"); self.store.connection.commit()
+        self.assertTrue(self.run_job())
+        self.assertEqual(backfill.status(self.store)["counts"], {"complete": 1})
+
+    def test_owner_company_correction_survives_running_research_and_lean_loading(self):
+        self.store.enqueue_institution_research("Fictional Company", "ballet"); self.store.connection.commit()
+        job = self.store.claim_institution_research()
+        self.store.save_scoring_institution("Fictional Company", [], {}, "owner", company_scores={"classical_ballet": 83})
+        self.store.finish_institution_research(job, [{"style": "classical_ballet", "tier": "A", "company_score": 95}])
+        item = next(i for i in self.store.list_scoring_institutions(include_sources=False) if i["name"] == "Fictional Company")
+        self.assertEqual(item["style_metadata"]["classical_ballet"]["company_score"], 83)
+        self.assertTrue(item["style_metadata"]["classical_ballet"]["locked"])
+
+    def test_preserves_confirmed_classification_and_deferred_answers(self):
+        old = facts([event(kind="student", paid=False, performing=True, confirmed_fields=["kind"], deferred_fields=["start_date"])])
+        new = backfill.preserve_confirmations(facts([event(kind="professional", paid=True)]), old)
+        self.assertEqual(new["events"][0]["kind"], "student")
+        self.assertFalse(new["events"][0]["paid"])
+        self.assertEqual(new["events"][0]["deferred_fields"], ["start_date"])
+
+
+class CompanyApiTest(unittest.TestCase):
+    from test_cv_upload_safety import CvUploadSafetyTest
+    setUp = CvUploadSafetyTest.setUp
+
+    def test_owner_can_correct_every_integer_and_invalid_values_are_rejected(self):
+        import api
+        with patch.dict(api.os.environ, {"STAGEVIVA_ADMIN_EMAILS": "synthetic-cv@example.com"}):
+            for value in (1, 73, 100):
+                response = self.client.put("/admin/scoring-institutions", headers=self.headers,
+                    json={"name": "Fictional Company", "company_scores": {"ballet": value}})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["style_metadata"]["classical_ballet"]["company_score"], value)
+            for value in (0, 101, 75.5, True, "75"):
+                response = self.client.put("/admin/scoring-institutions", headers=self.headers,
+                    json={"name": "Fictional Company", "company_scores": {"ballet": value}})
+                self.assertEqual(response.status_code, 422, response.text)
+            response = self.client.post("/admin/scoring-backfill", headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)

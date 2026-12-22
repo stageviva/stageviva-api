@@ -42,6 +42,7 @@ import apple_billing
 from artist_profile import age_from_birth, known_age, normalise_gender, normalise_profile, experience_id, performer_skill_edits
 from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled
 import institution_research
+import scoring_backfill
 from billing import (
     BillingConfigurationError,
     BillingProviderError,
@@ -2302,10 +2303,21 @@ def _validate_admin_opportunity(
 
 def _institution_research_worker(stop: threading.Event) -> None:
     """Independent serial worker: research never delays imports or CV analysis."""
+    research_first = True
     while not stop.is_set():
         worked = False
         try:
-            worked = institution_research.process_next_research(DATABASE_PATH)
+            # Alternate research and backfill in one serial background lane.
+            # Company baselines must not wait behind the entire old catalogue.
+            if research_first:
+                worked = institution_research.process_next_research(DATABASE_PATH)
+                if not worked:
+                    worked = scoring_backfill.process_next(DATABASE_PATH, _latest_cv_path)
+            else:
+                worked = scoring_backfill.process_next(DATABASE_PATH, _latest_cv_path)
+                if not worked:
+                    worked = institution_research.process_next_research(DATABASE_PATH)
+            research_first = not research_first
         except Exception as error:
             logger.warning("Institution research worker deferred (%s)", type(error).__name__)
         stop.wait(2 if worked else 15)
@@ -2589,6 +2601,7 @@ class ScoringInstitutionUpdate(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     aliases: list[str] = Field(default_factory=list, max_length=30)
     tiers: dict[str, Literal["A", "B", "C", "Unreviewed"]] = Field(default_factory=dict, max_length=24)
+    company_scores: dict[str, Annotated[int, Field(strict=True, ge=1, le=100)] | None] = Field(default_factory=dict, max_length=24)
 
 
 @app.get("/admin/scoring-institutions")
@@ -2612,15 +2625,27 @@ def admin_institution_research_status(owner: OwnerUser, storage: Storage) -> dic
             "model": institution_research.MODEL, "jobs": storage.institution_research_jobs()}
 
 
+@app.get("/admin/scoring-backfill")
+def admin_scoring_backfill_status(owner: OwnerUser, storage: Storage) -> dict:
+    from ai_safety import ai_usage_summary
+    return {**scoring_backfill.status(storage), "ai_usage": ai_usage_summary()}
+
+
+@app.post("/admin/scoring-backfill")
+def admin_start_scoring_backfill(owner: OwnerUser, storage: Storage) -> dict:
+    return scoring_backfill.enqueue_all(storage)
+
+
 @app.put("/admin/scoring-institutions")
 def admin_save_scoring_institution(payload: ScoringInstitutionUpdate, owner: OwnerUser, storage: Storage) -> dict:
     if not name_key(payload.name) or any(not name_key(a) or len(a) > 160 for a in payload.aliases):
         raise HTTPException(status_code=422, detail="Use a school/company name and valid aliases.")
     tiers = {style_key(k): v for k, v in payload.tiers.items()}
-    if any(not k or k == "unknown" for k in tiers) or len(tiers) != len(payload.tiers):
+    scores = {style_key(k): v for k, v in payload.company_scores.items()}
+    if any(not k or k == "unknown" for k in set(tiers) | set(scores)) or len(tiers) != len(payload.tiers) or len(scores) != len(payload.company_scores):
         raise HTTPException(status_code=422, detail="Choose distinct named styles for the institution ratings.")
     try:
-        return storage.save_scoring_institution(payload.name, payload.aliases, tiers, owner["id"])
+        return storage.save_scoring_institution(payload.name, payload.aliases, tiers, owner["id"], company_scores=scores)
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 

@@ -299,13 +299,18 @@ def assess_opportunity(facts, institutions):
         # Exact source terms only; role adjustment applies to company baseline only.
         stated = next((points for word, points in reversed(list(CONFIG["wording_requirements"].items()))
                        if re.search(r"\b" + re.escape(word) + r"\b", wording) and any(word in norm(q) for q in requirement["evidence"])), None)
-        baseline = CONFIG["company_requirements"][tier]
+        matches = [i for i in institutions if name_key(facts.get("company")) in
+                   {name_key(i["name"]), *(name_key(a) for a in i.get("aliases", []))}]
+        meta = matches[0].get("style_metadata", {}).get(style, {}) if len(matches) == 1 else {}
+        company_score = meta.get("company_score")
+        numerical_baseline = type(company_score) is int and 1 <= company_score <= 100
+        baseline = company_score if numerical_baseline else CONFIG["company_requirements"][tier]
         score = stated if stated is not None else max(1, min(100, baseline + CONFIG["role_adjustment"].get(role, 0)))
         rows.append({"style": style, "score": score, "confidence": "limited" if tier == "Unreviewed" or stated is None or institution_evidence_limited(facts.get("company"), style, institutions) else "moderate",
                      "importance": requirement.get("importance", "unknown"), "evidence": requirement["evidence"],
                      "reason": f"{facts.get('company', 'Unknown company')}: {tier} tier for this style. " + (f"Source wording mapped to {stated}." if stated is not None else f"Company baseline {baseline}; role {role} adjustment {CONFIG['role_adjustment'].get(role, 0)}."),
                      "basis": "stated_wording" if stated is not None else "estimated",
-                     "breakdown": {"company_tier": tier, "company_baseline": baseline, "role": role, "level_wording": requirement.get("level_wording", "unknown")}})
+                     "breakdown": {"company_tier": tier, "company_baseline": baseline, "baseline_source": "company_score" if numerical_baseline else "tier_fallback", "role": role, "level_wording": requirement.get("level_wording", "unknown")}})
     # Equal weight until an explicit, reviewed weighting rule is agreed.
     for row in rows:
         row["weight"] = 1 / len(rows)

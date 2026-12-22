@@ -157,3 +157,30 @@ so a background update cannot silently turn a stale edit into a current one.
 No live paid research call is part of the offline test suite. Validate one real
 institution through the configured service before claiming end-to-end live
 research is confirmed. Public match ranking remains on the existing system.
+# Company baselines and existing-record migration
+
+Company research now stores a continuous `company_score` (1–100) for each
+evidenced style, independently of school A/B/C tiers. It estimates the typical
+company-member requirement, not a match percentage or an individual dancer's
+ability. Both verified official and independent source domains are required.
+Schools alone cannot supply a company score. Uncertain research stays null.
+An audition uses the cached numerical baseline plus its evidenced role
+adjustment, unless explicit source level wording supplies the requirement.
+Legacy tiers remain a labelled fallback. Owner corrections are locked and audited.
+
+`POST /admin/scoring-backfill` queues existing registered profiles and non-deleted
+opportunities; `GET` shows progress and the read-only global AI allowance. Both
+are founder-only. Current source assessments skip a paid call. Other records
+use one facts-only extraction, preferring original CVs and archived announcement
+text. Saved-profile/listing fallbacks are labelled as limited archived evidence.
+No public JSON, membership, upload allowance, live ranking or publication state
+is rewritten. Explicit factual answers and numeric overrides survive.
+
+The persistent queue uses a single leased job, source rechecks, expired-lease
+recovery and no automatic paid retry after a normal failure. Background work
+retains at least 30 global operations for users and has its own 100/day ceiling.
+Research retains its existing 20/day ceiling. Both use the existing global
+ledger; budget exhaustion leaves jobs queued across UTC resets. A provider
+authentication/permission failure pauses research instead of draining the
+queue. No usage reset, global-limit increase or public numeric-ranking activation
+is part of this migration. Account deletion also removes queued private jobs.

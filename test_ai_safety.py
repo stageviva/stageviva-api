@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, reserve_ai_request
+from ai_safety import ai_usage_summary, background_allowance_available
 
 
 class AIRequestsSafetyTest(unittest.TestCase):
@@ -39,6 +40,15 @@ class AIRequestsSafetyTest(unittest.TestCase):
         os.environ.pop("STAGEVIVA_AI_REQUESTS_ENABLED", None)
         with self.assertRaises(AIRequestsDisabledError):
             require_ai_requests_enabled()
+
+    def test_background_preflight_reads_without_reserving_and_keeps_user_allowance(self):
+        reserve_ai_request("gpt-4o-mini", "cv")
+        path = Path(os.environ["STAGEVIVA_AI_USAGE_STATE_PATH"])
+        before = path.read_bytes()
+        self.assertEqual(ai_usage_summary()["remaining"], 1)
+        self.assertFalse(background_allowance_available("gpt-4o-mini", "research", 20, reserve_for_users=1))
+        self.assertTrue(background_allowance_available("gpt-4o-mini", "research", 20))
+        self.assertEqual(path.read_bytes(), before)
 
     def test_ai_requests_need_explicit_enablement(self) -> None:
         os.environ["STAGEVIVA_AI_REQUESTS_ENABLED"] = "true"

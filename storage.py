@@ -1158,6 +1158,8 @@ class StageVivaStorage:
             return None
         self.connection.execute("DELETE FROM numeric_style_assessments WHERE kind='artist' AND entity_id=?", (user_id,))
         self.connection.execute("DELETE FROM evidence_assessments WHERE kind='artist' AND entity_id=?", (user_id,))
+        if self.connection.execute("SELECT 1 FROM sqlite_master WHERE name='scoring_backfill_jobs'").fetchone():
+            self.connection.execute("DELETE FROM scoring_backfill_jobs WHERE kind='artist' AND entity_id=?", (user_id,))
         artist_id = str(user.get("artist_id") or "")
         self.connection.execute("DELETE FROM cv_analysis_jobs WHERE user_id = ?", (user_id,))
         self.connection.execute("DELETE FROM cv_upload_events WHERE user_id = ?", (user_id,))
@@ -1814,14 +1816,15 @@ class StageVivaStorage:
             for r in self.connection.execute("""SELECT name_key, style,
                 json_extract(metadata_json, '$.origin') AS origin,
                 json_extract(metadata_json, '$.confidence') AS confidence,
+                json_extract(metadata_json, '$.company_score') AS company_score,
                 json_extract(metadata_json, '$.locked') AS locked FROM scoring_institution_style_metadata"""):
-                metadata.setdefault(r["name_key"], {})[r["style"]] = {"origin": r["origin"], "confidence": r["confidence"], "locked": bool(r["locked"])}
+                metadata.setdefault(r["name_key"], {})[r["style"]] = {"origin": r["origin"], "confidence": r["confidence"], "locked": bool(r["locked"]), "company_score": r["company_score"]}
         return [{"name": r["name"], "aliases": json.loads(r["aliases_json"]),
                  "tiers": json.loads(r["tiers_json"]), "actor": r["actor"], "updated_at": r["updated_at"],
                  "style_metadata": metadata.get(r["name_key"], {})}
                 for r in self.connection.execute("SELECT * FROM scoring_institutions ORDER BY name")]
 
-    def save_scoring_institution(self, name: str, aliases: list[str], tiers: dict, actor: str) -> dict:
+    def save_scoring_institution(self, name: str, aliases: list[str], tiers: dict, actor: str, *, company_scores: dict | None = None) -> dict:
         key = name_key(name)
         previous = next((i for i in self.list_scoring_institutions() if name_key(i["name"]) == key), None)
         # A background job may add another style while the owner edits one.
@@ -1837,10 +1840,14 @@ class StageVivaStorage:
             (key, name.strip(), json.dumps(aliases), json.dumps(tiers), actor, _utc_now()))
         self.connection.execute("""INSERT INTO scoring_institution_history
             (name_key, previous_json, next_json, actor, updated_at) VALUES (?, ?, ?, ?, ?)""",
-            (key, json.dumps(previous), json.dumps({"name": name.strip(), "aliases": aliases, "tiers": tiers}), actor, _utc_now()))
-        for style, tier in tiers.items():
-            if previous is None or previous["tiers"].get(style) != tier:
-                metadata = {"origin": "owner", "locked": True, "confidence": "high", "reason": "Owner correction", "sources": [], "updated_at": _utc_now()}
+            (key, json.dumps(previous), json.dumps({"name": name.strip(), "aliases": aliases, "tiers": tiers, "company_scores": company_scores or {}}), actor, _utc_now()))
+        company_scores = company_scores or {}
+        for style in set(tiers) | set(company_scores):
+            if previous is None or previous["tiers"].get(style) != tiers.get(style) or style in company_scores:
+                metadata = {**((previous or {}).get("style_metadata", {}).get(style, {})), "origin": "owner", "locked": True, "confidence": "high", "reason": "Owner correction", "updated_at": _utc_now()}
+                if style in company_scores:
+                    metadata["company_score"] = company_scores[style]
+                metadata.setdefault("sources", [])
                 self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (key, style, json.dumps(metadata)))
                 self.connection.execute("UPDATE scoring_institution_research SET status='complete', lease_token=NULL WHERE name_key=? AND style=? AND status!='running'", (key, style))
         self.connection.commit()
@@ -1867,9 +1874,9 @@ class StageVivaStorage:
             facts_json=excluded.facts_json, source_signature=excluded.source_signature""",
             (kind, entity_id, json.dumps(facts, ensure_ascii=False), document_signature(document)))
         for name, style in research_pairs(facts):
-            self.enqueue_institution_research(name, style)
+            self.enqueue_institution_research(name, style, require_company_score=kind == "opportunity")
 
-    def enqueue_institution_research(self, name: str, style: str) -> bool:
+    def enqueue_institution_research(self, name: str, style: str, *, require_company_score: bool = False) -> bool:
         key, style = name_key(name), style_key(style)
         if not key or norm_institution_unknown(name) or style in {"", "unknown"}:
             return False
@@ -1880,8 +1887,13 @@ class StageVivaStorage:
         if found:
             name, key = found["name"], name_key(found["name"])
             meta = self.connection.execute("SELECT metadata_json FROM scoring_institution_style_metadata WHERE name_key=? AND style=?", (key, style)).fetchone()
-            if json.loads(found["tiers_json"]).get(style, "Unreviewed") != "Unreviewed" or meta and json.loads(meta[0]).get("locked"):
+            metadata = json.loads(meta[0]) if meta else {}
+            if metadata.get("locked"):
                 return False
+            if json.loads(found["tiers_json"]).get(style, "Unreviewed") != "Unreviewed":
+                if not require_company_score or metadata.get("company_score") is not None or metadata.get("version") == "institution-research-v2":
+                    return False
+                self.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,attempts=0 WHERE name_key=? AND style=? AND status IN ('complete','uncertain')", (_utc_now(), key, style))
         cursor = self.connection.execute("""INSERT OR IGNORE INTO scoring_institution_research
             (name_key, name, style, not_before, updated_at) VALUES (?, ?, ?, ?, ?)""", (key, name.strip()[:160], style, _utc_now(), _utc_now()))
         return cursor.rowcount > 0
@@ -1955,17 +1967,22 @@ class StageVivaStorage:
             institution = self.connection.execute("SELECT * FROM scoring_institutions WHERE name_key=?", (job["name_key"],)).fetchone()
             tiers = json.loads(institution["tiers_json"]) if institution else {}
             before, changed = dict(tiers), False
+            metadata_before, metadata_after = {}, {}
             for style in job["styles"]:
                 active = self.connection.execute("SELECT * FROM scoring_institution_research WHERE name_key=? AND style=? AND lease_token=? AND status='running'", (job["name_key"], style, job["token"])).fetchone()
                 if active is None:
                     continue
                 meta = self.connection.execute("SELECT metadata_json FROM scoring_institution_style_metadata WHERE name_key=? AND style=?", (job["name_key"], style)).fetchone()
+                metadata_before[style] = json.loads(meta[0]) if meta else None
                 locked = bool(meta and json.loads(meta[0]).get("locked"))
                 rating = next((r for r in ratings if r["style"] == style), {"style": style, "tier": "Unreviewed", "reason": "No usable research result", "confidence": "unknown", "origin": "ai", "sources": []})
-                if not locked and tiers.get(style, "Unreviewed") == "Unreviewed":
-                    tiers[style] = rating["tier"]
+                if not locked:
+                    # Permit numeric upgrades of previously researched tiers.
+                    if tiers.get(style, "Unreviewed") == "Unreviewed":
+                        tiers[style] = rating["tier"]
                     changed = True
                     self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (job["name_key"], style, json.dumps({**rating, "locked": False})))
+                    metadata_after[style] = {**rating, "locked": False}
                 state = "complete" if tiers.get(style, "Unreviewed") != "Unreviewed" or locked else "uncertain"
                 later = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
                 self.connection.execute("""UPDATE scoring_institution_research SET status=?, not_before=?, lease_token=NULL,
@@ -1974,7 +1991,7 @@ class StageVivaStorage:
                 self.connection.execute("""INSERT INTO scoring_institutions VALUES (?, ?, '[]', ?, ?, ?)
                     ON CONFLICT(name_key) DO UPDATE SET tiers_json=excluded.tiers_json, actor=excluded.actor, updated_at=excluded.updated_at""", (job["name_key"], job["name"], json.dumps(tiers), RESEARCH_ACTOR, _utc_now()))
                 self.connection.execute("""INSERT INTO scoring_institution_history
-                    (name_key, previous_json, next_json, actor, updated_at) VALUES (?, ?, ?, ?, ?)""", (job["name_key"], json.dumps(before), json.dumps(tiers), RESEARCH_ACTOR, _utc_now()))
+                    (name_key, previous_json, next_json, actor, updated_at) VALUES (?, ?, ?, ?, ?)""", (job["name_key"], json.dumps({"tiers": before, "style_metadata": metadata_before}), json.dumps({"tiers": tiers, "style_metadata": metadata_after}), RESEARCH_ACTOR, _utc_now()))
             self.connection.commit()
         except Exception:
             self.connection.rollback()

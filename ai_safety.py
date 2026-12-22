@@ -157,3 +157,29 @@ def reserve_ai_request(model: str, operation: str, *, operation_limit: int | Non
         raise AIRequestsDisabledError(
             "AI usage accounting is unavailable. Analysis is paused until it is checked."
         ) from None
+
+
+def ai_usage_summary() -> dict:
+    """Owner-safe read-only summary; never changes or recreates the ledger."""
+    try:
+        limit = int(os.getenv("STAGEVIVA_AI_DAILY_REQUEST_LIMIT", "100"))
+        if limit < 1:
+            raise ValueError("Invalid limit")
+        path = _usage_path()
+        with _usage_lock, _locked_usage(path) as lock:
+            today = datetime.now(timezone.utc).date().isoformat()
+            state = _read_usage(path, lock, today)
+        return {"available": True, **state, "limit": limit, "remaining": max(0, limit - state["count"])}
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, AIRequestsDisabledError):
+        return {"available": False, "remaining": 0}
+
+
+def background_allowance_available(model: str, operation: str, operation_limit: int, *, reserve_for_users: int = 0) -> bool:
+    """Preflight only. The atomic reservation remains mandatory before calling AI."""
+    try:
+        require_ai_requests_enabled(model)
+    except AIRequestsDisabledError:
+        return False
+    usage = ai_usage_summary()
+    return bool(usage["available"] and usage["remaining"] > reserve_for_users
+                and usage.get("operations", {}).get(operation, 0) < operation_limit)
