@@ -11,7 +11,11 @@ from storage import merge_opportunity_updates
 
 
 class AdminPublicationTest(unittest.TestCase):
-    setUp = base.ApiTest.setUp
+    def setUp(self):
+        base.ApiTest.setUp(self)
+        worker = patch.object(api, '_start_import_worker', return_value=None)
+        worker.start()
+        self.addCleanup(worker.stop)
     tearDown = base.ApiTest.tearDown
     register = base.ApiTest.register
 
@@ -142,3 +146,30 @@ class AdminPublicationTest(unittest.TestCase):
             document['application']['application_url']['value'] = 'unknown'
             result = api._prepare_admin_opportunity({'opportunity': document, 'listing_url':url})
             self.assertEqual(result['application']['application_url']['value'], 'unknown')
+
+    def test_screenshot_check_is_owner_scoped_and_never_analyses_or_publishes(self):
+        from opportunity_imports import ImportQueue
+        from test_opportunity_imports import screenshot
+        from opportunity_screenshots import ScreenshotReadError
+        token = self.register('admin-reader@example.org', 'Owner')
+        headers = {'Authorization': f'Bearer {token}'}
+        owner = self.client.get('/me', headers=headers).json()['id']
+        storage = api.StageVivaStorage(api.DATABASE_PATH)
+        queue = ImportQueue(storage, api.IMPORTS_DIR)
+        job = queue.enqueue(owner, 'reader_check_123', '', '', True, [screenshot()])
+        storage.close()
+        path = '/admin/opportunity-imports/'+job['id']+'/screenshots/0/check'
+        self.assertEqual(self.client.post(path, headers=headers).status_code, 403)
+        with patch.dict(api.os.environ, {'STAGEVIVA_ADMIN_EMAILS': 'admin-reader@example.org'}), patch('opportunity_screenshots.read_screenshot', return_value='Company dancers. Apply to casting@example.org.') as reader, patch.object(api, 'analyse_opportunity') as analyser:
+            response = self.client.post(path, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['status'], 'read')
+            analyser.assert_not_called()
+            self.assertEqual(self.client.post(path.replace('/0/check','/99/check'), headers=headers).status_code, 404)
+            reader.side_effect = ScreenshotReadError('screenshot_read_timeout', 'The reader timed out; the image is saved.')
+            response = self.client.post(path, headers=headers)
+            self.assertEqual(response.json()['code'], 'screenshot_read_timeout')
+        storage = api.StageVivaStorage(api.DATABASE_PATH)
+        self.assertEqual(ImportQueue(storage, api.IMPORTS_DIR).get(job['id'])['status'], 'queued')
+        self.assertEqual(storage.list_all_opportunities(), [])
+        storage.close()

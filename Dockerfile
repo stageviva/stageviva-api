@@ -8,6 +8,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
+# Keep local OCR from oversubscribing a small shared CPU.
+ENV OMP_THREAD_LIMIT=1
 ENV STAGEVIVA_DB=/app/data/stageviva.db
 RUN mkdir -p /app/data
 VOLUME ["/app/data"]

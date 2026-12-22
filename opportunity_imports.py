@@ -17,7 +17,7 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 from ai_safety import AIRequestsDisabledError
-from opportunity_screenshots import read_screenshot as _extract_image_text
+from opportunity_screenshots import ScreenshotReadError, read_screenshot as _extract_image_text
 from opportunity_discovery import DiscoveredOpportunity
 from opportunity_intelligence import (
     DEFAULT_HEADERS, analyse_opportunity, extract_official_application_url, extract_useful_text,
@@ -33,7 +33,7 @@ MAX_IMAGES = 5
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
 UPLOAD_PREFIX = "stageviva-upload://"
-SOURCE_READER_VERSION = "screenshot-bands-v2"
+SOURCE_READER_VERSION = "screenshot-bands-v3"
 
 
 def import_failure(error: Exception) -> tuple[str, str]:
@@ -449,10 +449,12 @@ class ImportQueue:
             if path.parent != (self.root / job["id"]).resolve():
                 raise ImportInputError("Screenshot could not be read. Upload it again.")
             try:
-                text = _extract_image_text(path, 12_000, timeout=20).strip()
+                text = _extract_image_text(path, 12_000, timeout=60).strip()
             except Exception as error:
-                self.update(job["id"], source_text="\n\n".join(parts))
-                raise ImportInputError(f"Screenshot {index + 1} could not be read. Upload a clearer image or remove it and provide the full caption in a new import.") from error
+                code = error.code if isinstance(error, ScreenshotReadError) else "screenshot_reader_error"
+                detail = str(error) if isinstance(error, ScreenshotReadError) else "The server could not finish reading this screenshot. Your image is saved; the reading service needs checking."
+                self.update(job["id"], source_text="\n\n".join(parts), failure_code=code, failure_stage="reading", failure_type=type(error).__name__[:80])
+                raise ImportInputError(f"Screenshot {index + 1}: {detail}") from error
             if len(re.sub(r"\W", "", text)) < 25:
                 self.update(job["id"], source_text="\n\n".join(parts))
                 raise ImportInputError("A screenshot contains too little readable text. Provide a clearer image.")
@@ -563,7 +565,9 @@ class ImportQueue:
             self.update(job_id, status="paused", message="AI usage is paused or the daily allowance is reached. Retry when it is available.")
         except ImportInputError as error:
             self.db.rollback()
-            self.update(job_id, status="needs_information", message=str(error))
+            code = (self.get(job_id) or {}).get("failure_code", "")
+            system_error = code in {"screenshot_reader_error", "screenshot_reader_unavailable", "screenshot_read_timeout"}
+            self.update(job_id, status="failed" if system_error else "needs_information", message=str(error))
         except Exception as error:
             self.db.rollback()
             # Provider errors can include signed URLs or private response data.

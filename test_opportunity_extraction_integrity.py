@@ -186,3 +186,26 @@ class ScreenshotCoverageTest(unittest.TestCase):
             with patch("opportunity_screenshots._primary_reader", side_effect=RuntimeError("timeout")), patch("pytesseract.image_to_string", side_effect=["Header", RuntimeError("timeout"), "Deadline"]):
                 with self.assertRaisesRegex(ValueError, "complete screenshot"):
                     read_screenshot(path, 12000)
+
+
+class ScreenshotFailureTest(unittest.TestCase):
+    def test_missing_engine_is_reported_as_server_failure(self):
+        from opportunity_screenshots import ScreenshotReadError
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'caption.png'
+            Image.new('RGB', (400,900), 'white').save(path)
+            with patch('opportunity_screenshots._primary_reader', side_effect=FileNotFoundError('reader missing')), patch('pytesseract.image_to_string', side_effect=FileNotFoundError('reader missing')):
+                with self.assertRaises(ScreenshotReadError) as raised:
+                    read_screenshot(path, 12000)
+            self.assertEqual(raised.exception.code, 'screenshot_reader_unavailable')
+            self.assertNotIn('clearer', str(raised.exception))
+
+    def test_timeout_remains_distinct_from_unreadable_input(self):
+        from opportunity_screenshots import ScreenshotReadError
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'caption.png'
+            Image.new('RGB', (400,900), 'black').save(path)
+            with patch('opportunity_screenshots._primary_reader', side_effect=RuntimeError('timeout')), patch('pytesseract.image_to_string', side_effect=RuntimeError('Tesseract process timeout')):
+                with self.assertRaises(ScreenshotReadError) as raised:
+                    read_screenshot(path, 12000)
+            self.assertEqual(raised.exception.code, 'screenshot_read_timeout')

@@ -147,13 +147,16 @@ class ImportQueueTest(unittest.TestCase):
         self.enqueue(caption="", complete=True, images=[screenshot()])
         with patch("opportunity_imports._extract_image_text", return_value=CAPTION + " https://example.org/apply") as ocr:
             self.assertEqual(self.process()["status"], "published")
-        self.assertEqual(ocr.call_args.kwargs["timeout"], 20)
+        self.assertEqual(ocr.call_args.kwargs["timeout"], 60)
         self.assertEqual(self.ai.call_args.kwargs["research_urls"], ["https://example.org/apply"])
 
     def test_unreadable_image_never_publishes_even_with_caption(self):
         self.enqueue(images=[screenshot()])
         with patch("opportunity_imports._extract_image_text", side_effect=RuntimeError("OCR unavailable")):
-            self.assertEqual(self.process()["status"], "needs_information")
+            result = self.process()
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["failure_code"], "screenshot_reader_error")
+            self.assertNotIn("clearer", result["message"])
         self.ai.assert_not_called()
 
     def test_failed_extraction_keeps_safe_stage_and_code_without_repeating_provider(self):

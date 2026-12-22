@@ -8,6 +8,34 @@ from PIL import Image, ImageOps, ImageStat
 from artist_intelligence import _extract_image_text as _primary_reader
 
 
+class ScreenshotReadError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _reader_failure(error: Exception) -> str:
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, (ImportError, FileNotFoundError)) or type(error).__name__ == "TesseractNotFoundError":
+            return "screenshot_reader_unavailable"
+        if "timeout" in (type(error).__name__ + str(error)).lower() or "time limit" in str(error).lower():
+            return "screenshot_read_timeout"
+        error = error.__cause__
+    return "screenshot_reader_error"
+
+
+def _raise_reader_failure(codes: list[str]) -> None:
+    code = next((value for value in ("screenshot_reader_unavailable", "screenshot_read_timeout") if value in codes), "screenshot_reader_error")
+    message = {
+        "screenshot_reader_unavailable": "The server's screenshot reader is unavailable. Your screenshot is saved; uploading it again will not fix this server problem.",
+        "screenshot_read_timeout": "The complete screenshot could not be read within the time limit. Your image is saved. Retry reading after the server is ready; this does not mean the image is blurry.",
+        "screenshot_reader_error": "The server could not finish reading the complete screenshot. Your image is saved; the reading service needs checking.",
+    }[code]
+    raise ScreenshotReadError(code, message)
+
+
 def screenshot_regions(width: int, height: int) -> list[tuple[int, int, int, int]]:
     # Three overlapping bands include the bottom even on very tall captions.
     step = (height + 2) // 3
@@ -16,19 +44,24 @@ def screenshot_regions(width: int, height: int) -> list[tuple[int, int, int, int
             for top in range(0, height, step)]
 
 
-def read_screenshot(path: Path, max_characters: int, *, timeout: int = 20) -> str:
-    import pytesseract
+def read_screenshot(path: Path, max_characters: int, *, timeout: int = 60) -> str:
+    try:
+        import pytesseract
+    except ImportError as error:
+        _raise_reader_failure([_reader_failure(error)])
 
-    deadline = time.monotonic() + (timeout or 20)
+    deadline = time.monotonic() + (timeout or 60)
     parts = []
+    failures = []
     primary_at_limit = False
     primary_complete = False
     try:
-        primary = _primary_reader(path, max_characters, timeout=max(1, min(7, timeout or 7)))
+        primary = _primary_reader(path, max_characters, timeout=max(1, min(18, timeout or 18)))
         primary_at_limit = len(primary) >= max_characters
         parts.append(primary)
         primary_complete = bool(primary.strip())
-    except Exception:
+    except Exception as error:
+        failures.append(_reader_failure(error))
         # The band passes may still read a screenshot with mixed photo/text.
         pass
     with Image.open(path) as source:
@@ -44,14 +77,15 @@ def read_screenshot(path: Path, max_characters: int, *, timeout: int = 20) -> st
                 band = ImageOps.invert(band)
             band = ImageOps.autocontrast(band)
             try:
-                text = pytesseract.image_to_string(band, lang="eng", config="--psm 6", timeout=max(1, min(4, int(remaining))))
+                text = pytesseract.image_to_string(band, lang="eng", config="--psm 6", timeout=max(1, min(12, int(remaining))))
                 completed_regions += 1
                 if text.strip():
                     parts.append(text.strip())
-            except Exception:
+            except Exception as error:
+                failures.append(_reader_failure(error))
                 continue
         if not primary_complete and completed_regions != len(regions):
-            raise ValueError("The complete screenshot could not be read within the time limit")
+            _raise_reader_failure(failures or ["screenshot_read_timeout"])
     # Preserve reading order inside each pass. Repeated lines from overlap need
     # not enlarge the prompt or make the same deadline look like two facts.
     seen, lines = set(), []
@@ -63,8 +97,8 @@ def read_screenshot(path: Path, max_characters: int, *, timeout: int = 20) -> st
                 lines.append(line)
                 seen.add(key)
     if not lines:
-        raise ValueError("No readable screenshot text")
+        raise ScreenshotReadError("screenshot_no_text", "No readable text was found in the screenshot. Add the announcement text or an image that shows the written details.")
     result = "\n".join(lines)
     if primary_at_limit or len(result) > max_characters:
-        raise ValueError("Screenshot text exceeds the supported input size")
+        raise ScreenshotReadError("screenshot_too_much_text", "Screenshot text exceeds the supported input size. Split separate announcements into different opportunities.")
     return result

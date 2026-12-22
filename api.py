@@ -2386,6 +2386,26 @@ def admin_retry_import(job_id: str, payload: ImportRetryRequest, admin: AdminUse
     return result
 
 
+@app.post("/admin/opportunity-imports/{job_id}/screenshots/{index}/check")
+def admin_check_screenshot(job_id: str, index: int, admin: AdminUser, storage: Storage) -> dict:
+    """Owner-scoped local OCR only: no AI extraction, publication or matching."""
+    from opportunity_screenshots import ScreenshotReadError, read_screenshot
+    job = ImportQueue(storage, IMPORTS_DIR).get(job_id, admin["id"])
+    images = json.loads(job["images_json"]) if job else []
+    if index < 0 or index >= len(images):
+        raise HTTPException(status_code=404, detail="Screenshot not found.")
+    path = Path(images[index]).resolve()
+    if path.parent != (IMPORTS_DIR / job_id).resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Screenshot not found.")
+    try:
+        text = read_screenshot(path, 12_000, timeout=60)
+        return {"status": "read", "text": text, "message": "Screenshot read successfully. No AI analysis was run and nothing was published."}
+    except ScreenshotReadError as error:
+        return {"status": "failed", "code": error.code, "message": str(error), "text": ""}
+    except Exception:
+        return {"status": "failed", "code": "screenshot_reader_error", "message": "The screenshot reader could not finish. The saved image has not been changed.", "text": ""}
+
+
 @app.get("/admin/opportunity-imports/{job_id}/screenshots/{index}")
 def admin_import_screenshot(job_id: str, index: int, admin: AdminUser, storage: Storage) -> FileResponse:
     job = ImportQueue(storage, IMPORTS_DIR).get(job_id, admin["id"])
