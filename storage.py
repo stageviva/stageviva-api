@@ -787,7 +787,17 @@ class StageVivaStorage:
         return cursor.rowcount == 1
 
     def get_opportunity_for_admin(self, opportunity_id: str) -> dict[str, Any] | None:
-        return next((item for item in self.list_all_opportunities() if item["id"] == opportunity_id), None)
+        # Import history and notifications call this repeatedly. Load one row,
+        # rather than parsing the entire evidence-heavy catalogue for each job.
+        row = self.connection.execute("""
+            SELECT id, listing_url, title, source_name, source_url, category, visible, hidden_reason,
+                   opportunity_json, created_at, updated_at
+            FROM opportunities WHERE id=?
+        """, (opportunity_id,)).fetchone()
+        if row is None:
+            return None
+        return {**dict(row), "visible": bool(row["visible"]),
+                "opportunity": json.loads(row["opportunity_json"])}
 
     def duplicate_of(self, candidate: dict[str, Any], *, exclude_id: str | None = None) -> dict[str, Any] | None:
         return next((item for item in self.list_all_opportunities()

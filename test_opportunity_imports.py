@@ -103,6 +103,13 @@ class ImportQueueTest(unittest.TestCase):
         self.assertIn("Add screenshots", job["message"])
         self.ai.assert_not_called()
 
+    def test_single_admin_lookup_does_not_load_the_whole_catalogue(self):
+        oid = self.storage.upsert_opportunity(DiscoveredOpportunity("Dancers", URL, "Fixture", URL, "dance"), ready(), hidden_reason="manual")
+        expected = self.storage.list_all_opportunities()[0]
+        with patch.object(self.storage, "list_all_opportunities", side_effect=AssertionError("Full catalogue should not be loaded")):
+            self.assertEqual(self.storage.get_opportunity_for_admin(oid), expected)
+            self.assertIsNone(self.storage.get_opportunity_for_admin("missing"))
+
     def test_canonical_instagram_preserves_case_and_removes_tracking(self):
         self.assertEqual(canonical_source("http://instagram.com/p/AbCd_123/?igsh=token"), URL)
         for url in ("https://instagram.com/account", "https://127.0.0.1/job", "https://user:password@example.org/job", "file:///tmp/job"):
