@@ -24,6 +24,11 @@ from style_assessment import FIELD as NUMERIC_STYLE_FIELD, VERSION as NUMERIC_ST
 from evidence_scoring import (FACTS_FIELD, VERSION as EVIDENCE_VERSION, CONFIG as SCORING_CONFIG, document_signature,
                               legacy_facts, assess_artist, assess_opportunity, name_key, style_key,
                               institution_tier as institution_tier_for_storage)
+from institution_research import ACTOR as RESEARCH_ACTOR, research_pairs
+
+
+def norm_institution_unknown(value):
+    return str(value or "").strip().casefold() in {"", "unknown", "not specified", "n/a", "none"}
 
 
 def merge_opportunity_updates(opportunity: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
@@ -298,6 +303,16 @@ class StageVivaStorage:
             CREATE TABLE IF NOT EXISTS scoring_institution_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, name_key TEXT NOT NULL,
                 previous_json TEXT, next_json TEXT NOT NULL, actor TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS scoring_institution_style_metadata (
+                name_key TEXT NOT NULL, style TEXT NOT NULL, metadata_json TEXT NOT NULL,
+                PRIMARY KEY (name_key, style)
+            );
+            CREATE TABLE IF NOT EXISTS scoring_institution_research (
+                name_key TEXT NOT NULL, name TEXT NOT NULL, style TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
+                not_before TEXT NOT NULL, lease_token TEXT, lease_until TEXT, error TEXT,
+                updated_at TEXT NOT NULL, PRIMARY KEY (name_key, style)
             );
             INSERT OR IGNORE INTO scoring_institutions VALUES
                 ('royal ballet school', 'Royal Ballet School', '["The Royal Ballet School"]',
@@ -1790,14 +1805,28 @@ class StageVivaStorage:
         self.connection.commit()
         return str(self.connection.execute("SELECT id FROM opportunities WHERE listing_url=?", (item.listing_url,)).fetchone()[0])
 
-    def list_scoring_institutions(self) -> list[dict]:
+    def list_scoring_institutions(self, *, include_sources: bool = True) -> list[dict]:
+        metadata = {}
+        if include_sources:
+            for r in self.connection.execute("SELECT * FROM scoring_institution_style_metadata"):
+                metadata.setdefault(r["name_key"], {})[r["style"]] = json.loads(r["metadata_json"])
+        else:
+            for r in self.connection.execute("""SELECT name_key, style,
+                json_extract(metadata_json, '$.origin') AS origin,
+                json_extract(metadata_json, '$.confidence') AS confidence,
+                json_extract(metadata_json, '$.locked') AS locked FROM scoring_institution_style_metadata"""):
+                metadata.setdefault(r["name_key"], {})[r["style"]] = {"origin": r["origin"], "confidence": r["confidence"], "locked": bool(r["locked"])}
         return [{"name": r["name"], "aliases": json.loads(r["aliases_json"]),
-                 "tiers": json.loads(r["tiers_json"]), "actor": r["actor"], "updated_at": r["updated_at"]}
+                 "tiers": json.loads(r["tiers_json"]), "actor": r["actor"], "updated_at": r["updated_at"],
+                 "style_metadata": metadata.get(r["name_key"], {})}
                 for r in self.connection.execute("SELECT * FROM scoring_institutions ORDER BY name")]
 
     def save_scoring_institution(self, name: str, aliases: list[str], tiers: dict, actor: str) -> dict:
         key = name_key(name)
         previous = next((i for i in self.list_scoring_institutions() if name_key(i["name"]) == key), None)
+        # A background job may add another style while the owner edits one.
+        # Omitted styles must survive the correction.
+        tiers = {**(previous["tiers"] if previous else {}), **tiers}
         candidates = {key, *(name_key(a) for a in aliases)}
         for institution in self.list_scoring_institutions():
             if name_key(institution["name"]) != key and candidates & {name_key(institution["name"]), *(name_key(a) for a in institution["aliases"])}:
@@ -1809,11 +1838,16 @@ class StageVivaStorage:
         self.connection.execute("""INSERT INTO scoring_institution_history
             (name_key, previous_json, next_json, actor, updated_at) VALUES (?, ?, ?, ?, ?)""",
             (key, json.dumps(previous), json.dumps({"name": name.strip(), "aliases": aliases, "tiers": tiers}), actor, _utc_now()))
+        for style, tier in tiers.items():
+            if previous is None or previous["tiers"].get(style) != tier:
+                metadata = {"origin": "owner", "locked": True, "confidence": "high", "reason": "Owner correction", "sources": [], "updated_at": _utc_now()}
+                self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (key, style, json.dumps(metadata)))
+                self.connection.execute("UPDATE scoring_institution_research SET status='complete', lease_token=NULL WHERE name_key=? AND style=? AND status!='running'", (key, style))
         self.connection.commit()
         return next(i for i in self.list_scoring_institutions() if name_key(i["name"]) == key)
 
     def unreviewed_scoring_institutions(self) -> list[dict]:
-        institutions, pending = self.list_scoring_institutions(), {}
+        institutions, pending = self.list_scoring_institutions(include_sources=False), {}
         # Stream small private evidence records; never load the whole catalogue.
         for record in self.connection.execute("SELECT kind, facts_json FROM evidence_assessments"):
             facts = json.loads(record["facts_json"])
@@ -1832,6 +1866,128 @@ class StageVivaStorage:
             VALUES (?, ?, ?, ?) ON CONFLICT(kind, entity_id) DO UPDATE SET
             facts_json=excluded.facts_json, source_signature=excluded.source_signature""",
             (kind, entity_id, json.dumps(facts, ensure_ascii=False), document_signature(document)))
+        for name, style in research_pairs(facts):
+            self.enqueue_institution_research(name, style)
+
+    def enqueue_institution_research(self, name: str, style: str) -> bool:
+        key, style = name_key(name), style_key(style)
+        if not key or norm_institution_unknown(name) or style in {"", "unknown"}:
+            return False
+        found = self.connection.execute("SELECT name_key, name, tiers_json FROM scoring_institutions WHERE name_key=?", (key,)).fetchone()
+        if found is None:
+            found = next((r for r in self.connection.execute("SELECT name_key, name, tiers_json, aliases_json FROM scoring_institutions")
+                          if key in {name_key(a) for a in json.loads(r["aliases_json"])}), None)
+        if found:
+            name, key = found["name"], name_key(found["name"])
+            meta = self.connection.execute("SELECT metadata_json FROM scoring_institution_style_metadata WHERE name_key=? AND style=?", (key, style)).fetchone()
+            if json.loads(found["tiers_json"]).get(style, "Unreviewed") != "Unreviewed" or meta and json.loads(meta[0]).get("locked"):
+                return False
+        cursor = self.connection.execute("""INSERT OR IGNORE INTO scoring_institution_research
+            (name_key, name, style, not_before, updated_at) VALUES (?, ?, ?, ?, ?)""", (key, name.strip()[:160], style, _utc_now(), _utc_now()))
+        return cursor.rowcount > 0
+
+    def seed_institution_research(self) -> None:
+        if self.connection.execute("SELECT 1 FROM app_settings WHERE key='institution-research-seed-v1'").fetchone():
+            return
+        for record in self.connection.execute("SELECT facts_json FROM evidence_assessments"):
+            for name, style in research_pairs(json.loads(record[0])):
+                self.enqueue_institution_research(name, style)
+        # Research institutions already on file without sending CVs or inferring
+        # which programme/style the individual actually trained in.
+        for record in self.connection.execute("SELECT dna_json FROM artists"):
+            dna = json.loads(record[0])
+            styles = {style_key(r.get("discipline")) for r in dna.get("disciplines", []) if isinstance(r, dict)} - {"", "unknown"}
+            training = dna.get("training", [])
+            if isinstance(training, dict):
+                training = training.get("institutions", [])
+            for row in training if isinstance(training, list) else []:
+                if isinstance(row, dict):
+                    for style in styles:
+                        self.enqueue_institution_research(str(row.get("institution") or ""), style)
+        for record in self.connection.execute("SELECT opportunity_json FROM opportunities WHERE visible=1"):
+            document = json.loads(record[0])
+            identity, requirements = document.get("identity", {}), document.get("requirements", {})
+            name = identity.get("organisation", {})
+            name = name.get("value", "") if isinstance(name, dict) else str(name or "")
+            styles = requirements.get("styles", {})
+            styles = styles.get("value", []) if isinstance(styles, dict) else styles
+            for style in styles if isinstance(styles, list) else []:
+                self.enqueue_institution_research(name, str(style))
+        self.connection.execute("INSERT INTO app_settings VALUES ('institution-research-seed-v1','complete')")
+        self.connection.commit()
+
+    def institution_research_jobs(self) -> list[dict]:
+        return [dict(r) for r in self.connection.execute("""SELECT name, style, status, attempts,
+            not_before, error FROM scoring_institution_research ORDER BY updated_at DESC LIMIT 500""")]
+
+    def claim_institution_research(self) -> dict | None:
+        now = _utc_now()
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            self.connection.execute("UPDATE scoring_institution_research SET status='queued', lease_token=NULL WHERE status='running' AND lease_until<?", (now,))
+            if self.connection.execute("SELECT 1 FROM scoring_institution_research WHERE status='running' LIMIT 1").fetchone():
+                self.connection.commit()
+                return None
+            first = self.connection.execute("""SELECT name_key, name FROM scoring_institution_research
+                WHERE status IN ('queued','failed','uncertain','paused') AND not_before<=?
+                ORDER BY updated_at LIMIT 1""", (now,)).fetchone()
+            if not first:
+                self.connection.commit()
+                return None
+            rows = self.connection.execute("""SELECT style FROM scoring_institution_research
+                WHERE name_key=? AND status IN ('queued','failed','uncertain','paused') AND not_before<=?
+                ORDER BY style LIMIT 6""", (first["name_key"], now)).fetchall()
+            token = uuid.uuid4().hex
+            until = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+            styles = [r["style"] for r in rows]
+            for style in styles:
+                self.connection.execute("""UPDATE scoring_institution_research SET status='running',
+                    attempts=attempts+1, lease_token=?, lease_until=?, updated_at=? WHERE name_key=? AND style=?""", (token, until, now, first["name_key"], style))
+            self.connection.commit()
+            return {"name_key": first["name_key"], "name": first["name"], "styles": styles, "token": token}
+        except Exception:
+            self.connection.rollback()
+            raise
+
+    def finish_institution_research(self, job: dict, ratings: list[dict]) -> None:
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            institution = self.connection.execute("SELECT * FROM scoring_institutions WHERE name_key=?", (job["name_key"],)).fetchone()
+            tiers = json.loads(institution["tiers_json"]) if institution else {}
+            before, changed = dict(tiers), False
+            for style in job["styles"]:
+                active = self.connection.execute("SELECT * FROM scoring_institution_research WHERE name_key=? AND style=? AND lease_token=? AND status='running'", (job["name_key"], style, job["token"])).fetchone()
+                if active is None:
+                    continue
+                meta = self.connection.execute("SELECT metadata_json FROM scoring_institution_style_metadata WHERE name_key=? AND style=?", (job["name_key"], style)).fetchone()
+                locked = bool(meta and json.loads(meta[0]).get("locked"))
+                rating = next((r for r in ratings if r["style"] == style), {"style": style, "tier": "Unreviewed", "reason": "No usable research result", "confidence": "unknown", "origin": "ai", "sources": []})
+                if not locked and tiers.get(style, "Unreviewed") == "Unreviewed":
+                    tiers[style] = rating["tier"]
+                    changed = True
+                    self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (job["name_key"], style, json.dumps({**rating, "locked": False})))
+                state = "complete" if tiers.get(style, "Unreviewed") != "Unreviewed" or locked else "uncertain"
+                later = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+                self.connection.execute("""UPDATE scoring_institution_research SET status=?, not_before=?, lease_token=NULL,
+                    error=NULL, updated_at=? WHERE name_key=? AND style=? AND lease_token=?""", (state, later, _utc_now(), job["name_key"], style, job["token"]))
+            if changed:
+                self.connection.execute("""INSERT INTO scoring_institutions VALUES (?, ?, '[]', ?, ?, ?)
+                    ON CONFLICT(name_key) DO UPDATE SET tiers_json=excluded.tiers_json, actor=excluded.actor, updated_at=excluded.updated_at""", (job["name_key"], job["name"], json.dumps(tiers), RESEARCH_ACTOR, _utc_now()))
+                self.connection.execute("""INSERT INTO scoring_institution_history
+                    (name_key, previous_json, next_json, actor, updated_at) VALUES (?, ?, ?, ?, ?)""", (job["name_key"], json.dumps(before), json.dumps(tiers), RESEARCH_ACTOR, _utc_now()))
+            self.connection.commit()
+        except Exception:
+            self.connection.rollback()
+            raise
+
+    def fail_institution_research(self, job: dict, *, paused: bool = False) -> None:
+        count = self.connection.execute("SELECT MAX(attempts) FROM scoring_institution_research WHERE name_key=? AND lease_token=?", (job["name_key"], job["token"])).fetchone()[0] or 0
+        exhausted = not paused and count >= 3
+        later = (datetime.now(timezone.utc) + (timedelta(days=1) if paused else timedelta(days=30) if exhausted else timedelta(hours=4))).isoformat()
+        self.connection.execute("""UPDATE scoring_institution_research SET status=?, not_before=?, lease_token=NULL,
+            attempts=MAX(0, attempts-?), error=?, updated_at=? WHERE name_key=? AND lease_token=?""", ("paused" if paused else "uncertain" if exhausted else "failed", later, int(paused),
+            "Waiting for the AI allowance to reset" if paused else "Research unavailable; an automatic retry is scheduled", _utc_now(), job["name_key"], job["token"]))
+        self.connection.commit()
 
     def get_evidence_assessment(self, kind: str, entity_id: str, document: dict) -> dict:
         record = self.connection.execute("SELECT * FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
@@ -1845,7 +2001,9 @@ class StageVivaStorage:
             for style in sorted(current - known):
                 facts.setdefault("events", []).append({"id": f"self-listed-{style}", "kind": "listed", "style": style,
                     "institution": "unknown", "evidence": ["Performer-listed style; training and experience not yet confirmed"]})
-        institutions = self.list_scoring_institutions()
+        institutions = self.list_scoring_institutions(include_sources=False)
+        names = {name_key(e.get("institution")) for e in facts.get("events", [])} | {name_key(facts.get("company"))}
+        institutions = [i for i in institutions if names & {name_key(i["name"]), *(name_key(a) for a in i["aliases"])}]
         result = assess_artist(facts, institutions, date.today()) if kind == "artist" else assess_opportunity(facts, institutions)
         calculated = copy.deepcopy(result["styles"])
         overrides = json.loads(record["overrides_json"]) if record else {}

@@ -1,7 +1,7 @@
 """Fact extraction contract and deterministic private style scoring. No model calls.
 
 Only confirmed structured facts and the versioned config affect calculations.
-Institution rankings are entered by the owner; names never imply a ranking.
+Institution rankings are researched per style or corrected by the owner.
 """
 from __future__ import annotations
 
@@ -145,6 +145,13 @@ def institution_tier(name, style, institutions):
     return matches[0].get("tiers", {}).get(style_key(style), "Unreviewed")
 
 
+def institution_evidence_limited(name, style, institutions):
+    key = name_key(name)
+    match = next((i for i in institutions if key in {name_key(i["name"]), *(name_key(a) for a in i.get("aliases", []))}), None)
+    metadata = match.get("style_metadata", {}).get(style_key(style), {}) if match else {}
+    return metadata.get("origin") == "ai" and metadata.get("confidence") in {"limited", "unknown"}
+
+
 def full_date(value, today):
     if norm(value) in {"present", "current", "ongoing"}:
         return today
@@ -248,7 +255,7 @@ def assess_artist(facts, institutions, today):
                     continue
             tier = institution_tier(e.get("institution"), style, institutions)
             bonus = CONFIG["institution_bonus"][tier] if kind not in {"listed", "short_course"} else 0
-            unreviewed |= tier == "Unreviewed" and kind not in {"listed", "short_course"}
+            unreviewed |= (tier == "Unreviewed" or institution_evidence_limited(e.get("institution"), style, institutions)) and kind not in {"listed", "short_course"}
             bases.append(CONFIG["bases"][kind] + bonus)
             breakdown.append({"kind": kind, "base": CONFIG["bases"][kind], "institution": e.get("institution", "unknown"), "tier": tier, "bonus": bonus})
         time = professional_time(own, today)
@@ -294,7 +301,7 @@ def assess_opportunity(facts, institutions):
                        if re.search(r"\b" + re.escape(word) + r"\b", wording) and any(word in norm(q) for q in requirement["evidence"])), None)
         baseline = CONFIG["company_requirements"][tier]
         score = stated if stated is not None else max(1, min(100, baseline + CONFIG["role_adjustment"].get(role, 0)))
-        rows.append({"style": style, "score": score, "confidence": "limited" if tier == "Unreviewed" or stated is None else "moderate",
+        rows.append({"style": style, "score": score, "confidence": "limited" if tier == "Unreviewed" or stated is None or institution_evidence_limited(facts.get("company"), style, institutions) else "moderate",
                      "importance": requirement.get("importance", "unknown"), "evidence": requirement["evidence"],
                      "reason": f"{facts.get('company', 'Unknown company')}: {tier} tier for this style. " + (f"Source wording mapped to {stated}." if stated is not None else f"Company baseline {baseline}; role {role} adjustment {CONFIG['role_adjustment'].get(role, 0)}."),
                      "basis": "stated_wording" if stated is not None else "estimated",

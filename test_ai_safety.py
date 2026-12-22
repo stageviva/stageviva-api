@@ -60,6 +60,15 @@ class AIRequestsSafetyTest(unittest.TestCase):
     def usage_path(self) -> Path:
         return Path(os.environ["STAGEVIVA_AI_USAGE_STATE_PATH"])
 
+    def test_background_operation_limit_does_not_spend_the_remaining_global_allowance(self):
+        reserve_ai_request("gpt-4o-mini", "institution_research", operation_limit=1)
+        with self.assertRaises(AIRequestsDisabledError):
+            reserve_ai_request("gpt-4o-mini", "institution_research", operation_limit=1)
+        reserve_ai_request("gpt-4o-mini", "artist_analysis")
+        state = json.loads(self.usage_path().read_text())
+        self.assertEqual(state["count"], 2)
+        self.assertEqual(state["operations"]["institution_research"], 1)
+
     def test_corrupt_or_inconsistent_state_blocks_without_overwriting_it(self) -> None:
         today = datetime.now(timezone.utc).date().isoformat()
         for state in ["{broken", "[]", "{}", json.dumps({"date": today, "count": -1, "operations": {}}),

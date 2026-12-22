@@ -121,7 +121,7 @@ def _write_usage(path: Path, state: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def reserve_ai_request(model: str, operation: str) -> None:
+def reserve_ai_request(model: str, operation: str, *, operation_limit: int | None = None) -> None:
     """Reserve a logical AI operation before contacting the provider.
 
     Failed provider calls still count. This is a request allowance on a shared
@@ -137,6 +137,8 @@ def reserve_ai_request(model: str, operation: str) -> None:
         with _usage_lock, _locked_usage(path) as lock:
             today = datetime.now(timezone.utc).date().isoformat()
             state = _read_usage(path, lock, today)
+            if operation_limit is not None and (operation_limit < 1 or state["operations"].get(operation, 0) >= operation_limit):
+                raise AIRequestsDisabledError("The daily allowance for this background AI task has been reached.")
             if state["count"] >= daily_limit:
                 raise AIRequestsDisabledError(
                     f"StageViva's daily AI safety limit of {daily_limit} requests has been reached."

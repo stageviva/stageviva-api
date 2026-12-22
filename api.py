@@ -40,7 +40,8 @@ from pwdlib import PasswordHash
 from artist_intelligence import analyse_artist, enrich_artist_dna
 import apple_billing
 from artist_profile import age_from_birth, known_age, normalise_gender, normalise_profile, experience_id, performer_skill_edits
-from ai_safety import AIRequestsDisabledError
+from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled
+import institution_research
 from billing import (
     BillingConfigurationError,
     BillingProviderError,
@@ -659,6 +660,7 @@ async def lifespan(_: FastAPI):
         pending_users.extend(storage.claim_legacy_unreadable_cv_retries())
         pending_users = list(dict.fromkeys(pending_users))
         artists_to_refresh = storage.list_registered_artists() if seeded else []
+        storage.seed_institution_research()
     finally:
         storage.close()
     for user_id in pending_users:
@@ -693,6 +695,8 @@ async def lifespan(_: FastAPI):
     import_thread = _start_import_worker(import_stop)
     matching_thread = threading.Thread(target=_cv_matching_retry_worker, args=(import_stop,), daemon=True)
     matching_thread.start()
+    research_thread = threading.Thread(target=_institution_research_worker, args=(import_stop,), daemon=True)
+    research_thread.start()
     try:
         yield
     finally:
@@ -700,6 +704,7 @@ async def lifespan(_: FastAPI):
         if import_thread:
             import_thread.join(timeout=2)
         matching_thread.join(timeout=2)
+        research_thread.join(timeout=2)
 
 
 app = FastAPI(title="StageViva API", version="0.1.0", lifespan=lifespan)
@@ -2295,6 +2300,17 @@ def _validate_admin_opportunity(
                             detail=f"This appears to duplicate {duplicate['title']} and cannot be published twice.")
 
 
+def _institution_research_worker(stop: threading.Event) -> None:
+    """Independent serial worker: research never delays imports or CV analysis."""
+    while not stop.is_set():
+        worked = False
+        try:
+            worked = institution_research.process_next_research(DATABASE_PATH)
+        except Exception as error:
+            logger.warning("Institution research worker deferred (%s)", type(error).__name__)
+        stop.wait(2 if worked else 15)
+
+
 def _run_import_worker(stop: threading.Event) -> None:
     try:
         while not stop.is_set():
@@ -2583,6 +2599,17 @@ def admin_scoring_institutions(owner: OwnerUser, storage: Storage) -> list[dict]
 @app.get("/admin/scoring-institutions/pending")
 def admin_unreviewed_scoring_institutions(owner: OwnerUser, storage: Storage) -> list[dict]:
     return storage.unreviewed_scoring_institutions()
+
+
+@app.get("/admin/scoring-institutions/research")
+def admin_institution_research_status(owner: OwnerUser, storage: Storage) -> dict:
+    ready = True
+    try:
+        require_ai_requests_enabled(institution_research.MODEL)
+    except AIRequestsDisabledError:
+        ready = False
+    return {"enabled": institution_research.enabled(), "model_ready": ready,
+            "model": institution_research.MODEL, "jobs": storage.institution_research_jobs()}
 
 
 @app.put("/admin/scoring-institutions")

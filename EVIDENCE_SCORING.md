@@ -9,7 +9,8 @@ Review old and new results before switching ranking in a later release.
 `scoring_config.json` owns point values, caps, requirement mappings and weights.
 Version `evidence-scoring-v1` uses vocational base 58, so A-rated full-time
 training is 70 for that style. Only Royal Ballet School's ballet A rating is
-seeded. Contemporary is unreviewed until the owner rates it separately.
+seeded. Contemporary is assessed separately by automatic institutional research;
+its ballet rating never transfers to another discipline.
 
 Use the highest supported base plus institution bonus, not a sum of school
 names. Then add paid professional performing years (2 per full year, cap 10),
@@ -67,10 +68,11 @@ call AI. Confirmed professional/student credits update the public career bucket
 when their evidence matches. Existing factual questions remain supported.
 
 Institution aliases match exactly after normalisation. Ambiguous names cannot
-receive a guessed bonus; alias collisions are rejected. The owner has a pending
-institution queue and separate ratings for each style. Changes are audited in
-`scoring_institution_history`. Private calculations are refreshed on read, with
-no paid backfill. Each correction is per style, audited and checked against a
+receive a guessed bonus; alias collisions are rejected. Unfamiliar institutions
+are queued for automatic public-web research and per-style ratings; no approval
+is needed. The owner can inspect source links, quotes, confidence and reasoning,
+and correct a rating. Changes are audited in `scoring_institution_history`.
+Private calculations are refreshed on read. Each correction is per style, audited and checked against a
 calculation signature to reject stale edits. Other styles keep recalculating.
 
 Material training/career/requirements edits invalidate old extraction facts and
@@ -87,7 +89,7 @@ user facts and corrections.
 
 - Members: Open profile summary -> Private style assessment.
 - Opportunities: Edit a saved opportunity -> Private style assessment.
-- Both pages: School and company ratings, including Awaiting your rating.
+- Both pages: School and company ratings, including Automatic research progress.
 - A member assessment: compare with a saved opportunity to see the cached live
   match alongside the new private preview, without an AI call.
 
@@ -105,3 +107,53 @@ confirmation screen is included. No production data was backfilled, and no real
 CV/import analysis was requested as a test. Private Admin preview is separate
 from activating the new public ranking. Review representative comparisons with
 the owner before switching live matching.
+
+## Automatic institutional research
+
+`institution_research.py` uses hosted Responses `web_search` with a separate
+configurable model (`STAGEVIVA_INSTITUTION_RESEARCH_MODEL`, default
+`gpt-5.4-mini`). This model supports web search and Structured Outputs in the
+[official model documentation](https://developers.openai.com/api/docs/models/gpt-5.4-mini).
+Unlike CV extraction, this dedicated research step may estimate institutional
+A/B/C tiers. The dancer/opportunity numerical calculations still use fixed code.
+
+The model must be present in `STAGEVIVA_ALLOWED_AI_MODELS`, and the existing
+global AI enable flag/allowance must permit the call. Do not silently widen that
+allow-list or raise the global daily limit. The current model needs a one-time
+Render environment configuration if not already allowed. No new API key is
+required. `STAGEVIVA_INSTITUTION_RESEARCH_ENABLED=false` pauses the worker.
+
+An independent serial worker researches up to six styles of one institution per
+request, with at most two hosted search calls and four bounded public HTML
+retrievals. A database lease prevents duplicate concurrent research across
+processes and survives restarts. Only institution names and relevant style names
+are sent, never whole CVs, private applicant details or account IDs. Newly saved
+facts schedule unknown institutions automatically. Startup also queues existing
+institution names once; this does not assert which style the dancer trained in
+and does not reanalyse their CV.
+
+Only URLs actually returned by the hosted search tool can supply evidence.
+Quoted text must be verified on pages fetched through the existing pinned,
+public-address-only URL fetcher. A/B estimates need corroboration from official
+and independent sources on different domains. Unconfirmed identities, missing
+style evidence and unverified quotes stay Unreviewed, with low confidence.
+Uncertainty never blocks a profile, listing publication or existing matches.
+
+Ratings and evidence are cached per institution/style, so later CVs reuse them.
+Owner changes lock the changed styles; delayed AI results cannot overwrite them.
+Already-known styles are skipped. Uncertain research is checked again after 30
+days. Failures back off; three failures switch to a longer recheck interval.
+Allowance exhaustion pauses until the following day. Research has a separate
+20-request daily cap (`STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT`) inside the
+existing global budget, rather than a larger global allowance. Hosted search
+also carries provider tool charges, bounded to two calls per research request.
+
+Source pages are fetched outside database transactions. Scores refresh from
+cached ratings without another model call. Ordinary profile reads use lean
+rating metadata rather than loading every institution's source text. Admin
+screens poll private research results and preserve the original draft signature
+so a background update cannot silently turn a stale edit into a current one.
+
+No live paid research call is part of the offline test suite. Validate one real
+institution through the configured service before claiming end-to-end live
+research is confirmed. Public match ranking remains on the existing system.
