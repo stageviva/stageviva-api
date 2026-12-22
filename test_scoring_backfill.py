@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 import scoring_backfill as backfill
 import institution_research as research
-from evidence_scoring import assess_opportunity, FACTS_FIELD
+from evidence_scoring import assess_opportunity, assess_artist, grounded_facts, FACTS_FIELD
+from datetime import date
 from storage import StageVivaStorage
 from test_evidence_scoring import facts, event, audition
 from test_institution_research import rating, client_for, fetch
@@ -16,6 +17,14 @@ from opportunity_discovery import DiscoveredOpportunity
 
 
 class CompanyScoreTest(unittest.TestCase):
+    def test_role_labels_never_become_styles_or_research_jobs_even_on_old_facts(self):
+        raw = facts([event("ensemble", kind="professional"), event("solo", kind="featured"), event("jazz", kind="listed")])
+        result = assess_artist(raw, [], date.today())
+        self.assertEqual([r["style"] for r in result["styles"]], ["jazz"])
+        self.assertEqual(research.research_pairs(raw), [])
+        grounded = grounded_facts(raw, event()["evidence"][0])
+        self.assertEqual(grounded["events"][0]["style"], "unknown")
+
     def test_company_scores_are_continuous_separate_styles_with_role_adjustments(self):
         institution = {"name": "Royal Ballet School", "aliases": [], "tiers": {"classical_ballet": "A"},
                        "style_metadata": {"classical_ballet": {"company_score": 87}}}

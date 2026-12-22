@@ -12,7 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 from openai import OpenAI
 
 from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, reserve_ai_request, background_allowance_available
-from evidence_scoring import name_key, norm, obj, style_key, STRING
+from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
 VERSION = "institution-research-v2"
@@ -54,9 +54,9 @@ def enabled():
 
 
 def research_pairs(facts):
-    pairs = [(e.get("institution", ""), style_key(e.get("style"))) for e in facts.get("events", [])
+    pairs = [(e.get("institution", ""), scoring_style(e.get("style"))) for e in facts.get("events", [])
              if e.get("kind") in {"vocational", "trainee", "professional", "soloist", "principal"}]
-    pairs.extend((facts.get("company", ""), style_key(e.get("style"))) for e in facts.get("requirements", []))
+    pairs.extend((facts.get("company", ""), scoring_style(e.get("style"))) for e in facts.get("requirements", []))
     return list(dict.fromkeys((str(name).strip()[:160], style) for name, style in pairs
                              if norm(name) not in {"", "unknown", "not specified", "n/a", "none"}
                              and style not in {"", "unknown"}))
@@ -242,7 +242,8 @@ def process_next_research(database_path, *, researcher=None):
     if job is None:
         return False
     try:
-        ratings = (researcher or research_institution)(job["name"], job["styles"])
+        styles = [style for style in job["styles"] if scoring_style(style) not in {"", "unknown"}]
+        ratings = (researcher or research_institution)(job["name"], styles) if styles else []
         store = StageVivaStorage(database_path)
         try:
             store.finish_institution_research(job, ratings)

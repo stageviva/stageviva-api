@@ -18,6 +18,16 @@ CONFIG = json.loads(Path(__file__).with_name("scoring_config.json").read_text(en
 VERSION = CONFIG["version"]
 FACTS_FIELD = "private_scoring_facts"
 UNKNOWN = {"", "unknown", "not specified", "none", "n/a"}
+NOT_PERFORMING_STYLES = {"solo", "soloist", "principal", "featured", "ensemble", "company_member",
+    "corps_de_ballet", "dancer", "performer", "student", "professional", "dance_teacher",
+    "entertainment", "professional_stage_productions", "different_styles", "a_wide_range_of_choreographic_styles",
+    "diverse_choreographic_movement_styles", "highly_physical", "theatrical"}
+
+
+def scoring_style(value):
+    """Role, rank and generic casting prose are never performing disciplines."""
+    key = style_key(value)
+    return "unknown" if key in NOT_PERFORMING_STYLES else key
 
 
 def obj(properties):
@@ -67,6 +77,9 @@ do not assume employment was paid. No professional experience requires an explic
 statement; absence of employment is unknown, not zero. Unknown dates='unknown'.
 Style='unknown' if a credit does not explicitly identify its style. Never borrow
 a style from another credit or infer it from an institution's name/reputation.
+Solo, ensemble, featured, principal, corps de ballet and student are roles/ranks,
+NOT performing styles. Use the actual named discipline, or unknown. Do not turn
+adjectives such as highly physical/theatrical into disciplines.
 Keep the whole quoted source sentence for each fact, including style, status and
 dates where available. Dates must be ISO dates only if fully stated; preserve year
 or month precision otherwise. Never invent day/month values. 'Present' is allowed.
@@ -106,7 +119,7 @@ def grounded_facts(raw, source):
                 continue
             evidence = quotes(item.get("evidence"), source)
             if evidence:
-                result[collection].append({**item, "style": style_key(item.get("style")), "evidence": evidence})
+                result[collection].append({**item, "style": scoring_style(item.get("style")), "evidence": evidence})
     for key in ("role_evidence", "experience_evidence", "no_experience_evidence"):
         result[key] = quotes(raw.get(key), source)
     if not result["role_evidence"]:
@@ -234,7 +247,7 @@ def legacy_facts(document, kind):
 
 
 def assess_artist(facts, institutions, today):
-    events = [e for e in facts.get("events", []) if quotes(e.get("evidence"))]
+    events = [{**e, "style": scoring_style(e.get("style"))} for e in facts.get("events", []) if quotes(e.get("evidence"))]
     styles, questions = [], []
     for event in events:
         if event.get("style") in (None, "", "unknown") or event.get("kind") == "unclear":
@@ -289,7 +302,7 @@ def assess_opportunity(facts, institutions):
     role = facts.get("role", "unknown") if facts.get("role_evidence") else "unknown"
     rows = []
     for requirement in facts.get("requirements", []):
-        style = style_key(requirement.get("style"))
+        style = scoring_style(requirement.get("style"))
         if style in {"", "unknown"} or not quotes(requirement.get("evidence")):
             continue
         if style in {r["style"] for r in rows}:

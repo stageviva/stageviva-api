@@ -22,7 +22,7 @@ from applicant_eligibility import apply_us_applicant_guard
 from opportunity_source_facts import complete_source_facts
 from style_assessment import FIELD as NUMERIC_STYLE_FIELD, VERSION as NUMERIC_STYLE_VERSION, assessment_fingerprint, normalise_assessment
 from evidence_scoring import (FACTS_FIELD, VERSION as EVIDENCE_VERSION, CONFIG as SCORING_CONFIG, document_signature,
-                              legacy_facts, assess_artist, assess_opportunity, name_key, style_key,
+                              legacy_facts, assess_artist, assess_opportunity, name_key, style_key, scoring_style,
                               institution_tier as institution_tier_for_storage)
 from institution_research import ACTOR as RESEARCH_ACTOR, research_pairs
 
@@ -1877,7 +1877,7 @@ class StageVivaStorage:
             self.enqueue_institution_research(name, style, require_company_score=kind == "opportunity")
 
     def enqueue_institution_research(self, name: str, style: str, *, require_company_score: bool = False) -> bool:
-        key, style = name_key(name), style_key(style)
+        key, style = name_key(name), scoring_style(style)
         if not key or norm_institution_unknown(name) or style in {"", "unknown"}:
             return False
         found = self.connection.execute("SELECT name_key, name, tiers_json FROM scoring_institutions WHERE name_key=?", (key,)).fetchone()
@@ -2046,11 +2046,15 @@ class StageVivaStorage:
         unresolved = []
         for entry in facts.get("events", []):
             name, style = entry.get("institution", ""), entry.get("style", "unknown")
+            if scoring_style(style) in {"", "unknown"}:
+                continue
             if entry.get("kind") not in {"listed", "short_course", "award", "featured"} and name_key(name) not in {"", "unknown"} and institution_tier_for_storage(name, style, institutions) == "Unreviewed":
                 unresolved.append({"name": name, "style": style})
         if kind == "opportunity":
             for requirement in facts.get("requirements", []):
                 name, style = facts.get("company", "unknown"), requirement.get("style", "unknown")
+                if scoring_style(style) in {"", "unknown"}:
+                    continue
                 if name_key(name) not in {"", "unknown"} and institution_tier_for_storage(name, style, institutions) == "Unreviewed":
                     unresolved.append({"name": name, "style": style})
         return {**result, "mode": "shadow", "version": EVIDENCE_VERSION,
