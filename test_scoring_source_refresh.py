@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import api
 
 from evidence_scoring import (assess_opportunity, stated_experience_years,
     facts_from_saved_opportunity_evidence, FACTS_FIELD)
@@ -76,6 +77,25 @@ class SourceScoringTest(unittest.TestCase):
 class RefreshApiTest(unittest.TestCase):
     from test_cv_upload_safety import CvUploadSafetyTest
     setUp = CvUploadSafetyTest.setUp
+
+    def test_cv_evidence_check_is_owner_only_and_queues_without_rewriting_profile(self):
+        store = StageVivaStorage(self.database)
+        store.upsert_artist_for_user(self.user_id, {"identity": {"name": "Fictional Dancer"}, "training": []})
+        before = store.get_artist_for_user(self.user_id)
+        store.close()
+        path = api.UPLOADS_DIR / self.user_id / "cv.txt"
+        path.parent.mkdir(parents=True, exist_ok=True); path.write_text("Fictional source CV with vocational training", encoding="utf-8")
+        endpoint = f"/admin/style-assessments/artist/{self.user_id}/refresh-source"
+        self.assertEqual(self.client.post(endpoint, headers=self.headers).status_code, 403)
+        with patch.dict(api.os.environ, {"STAGEVIVA_ADMIN_EMAILS": "synthetic-cv@example.com"}):
+            self.assertEqual(self.client.post(endpoint, headers=self.headers).json()["refresh_status"], "queued")
+            self.assertEqual(self.client.post(endpoint, headers=self.headers).json()["refresh_status"], "queued")
+        store = StageVivaStorage(self.database)
+        try:
+            self.assertEqual(store.get_artist_for_user(self.user_id), before)
+            self.assertEqual(store.connection.execute("SELECT COUNT(*) FROM scoring_backfill_jobs WHERE priority=1").fetchone()[0], 1)
+        finally:
+            store.close()
 
     def test_owner_refresh_is_private_source_grounded_and_calls_no_ai(self):
         import api

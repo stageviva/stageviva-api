@@ -159,6 +159,22 @@ institution through the configured service before claiming end-to-end live
 research is confirmed. Public match ranking remains on the existing system.
 # Company baselines and existing-record migration
 
+Calibration hold (v3): bulk migration is paused while founder test cases are
+checked. A listed skill alone now has unknown ability, not an automatic 20.
+Source CV audit jobs have priority over that paused bulk queue, run serially,
+and reserve `cv_scoring_evidence_repair` (20/day within the global ledger).
+They only update private facts, preserve current overrides/answers and never
+consume an upload or rewrite public DNA. New CVs whose private extraction omitted
+all training events enqueue a focused evidence audit automatically.
+The founder can request the same audit using the saved original CV.
+
+Opportunity requirements can be rebuilt from literal saved field evidence with
+no AI call. Source-level wording and experience durations support the tested
+English/Italian forms (plus common French/Spanish/German duration forms).
+Three stated professional years map to 70 on the existing experience scale.
+Title-only edits preserve current facts; material requirements edits still
+invalidate them. Unverified institution defaults are labelled as provisional.
+
 Company research now stores a continuous `company_score` (1–100) for each
 evidenced style, independently of school A/B/C tiers. It estimates the typical
 company-member requirement, not a match percentage or an individual dancer's

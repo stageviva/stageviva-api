@@ -1,5 +1,5 @@
 {
-  "version": "evidence-scoring-v2",
+  "version": "evidence-scoring-v3",
   "bases": {"listed": 20, "short_course": 30, "vocational": 58, "trainee": 60, "professional": 68, "soloist": 80, "principal": 90},
   "institution_bonus": {"A": 12, "B": 6, "C": 0, "Unreviewed": 0},
   "professional_year_bonus": 2,

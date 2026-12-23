@@ -109,6 +109,21 @@ class BackfillTest(unittest.TestCase):
         backfill.pause_for_calibration(self.store)
         self.assertFalse(backfill.status(self.store)["paused"])
 
+    def test_explicit_cv_evidence_check_runs_while_bulk_migration_is_paused(self):
+        backfill.pause_for_calibration(self.store)
+        backfill.enqueue_source_repair(self.store, self.uid)
+        self.assertTrue(self.run_job())
+        self.assertTrue(backfill.status(self.store)["paused"])
+        self.assertEqual(backfill.status(self.store)["counts"], {"complete": 1})
+
+    def test_queued_cv_evidence_check_is_single_flight_and_idempotent(self):
+        backfill.enqueue_source_repair(self.store, self.uid)
+        backfill.enqueue_source_repair(self.store, self.uid)
+        fake = Mock(return_value=facts([event()]))
+        self.assertTrue(self.run_job(fake))
+        self.assertFalse(self.run_job(fake))
+        self.assertEqual(fake.call_count, 1)
+
     def test_owner_numeric_override_survives_private_reanalysis(self):
         document = backfill.document_for(self.store, "artist", self.uid)
         self.store.correct_evidence_assessment("artist", self.uid, [{"style": "classical_ballet", "score": 77,

@@ -32,6 +32,22 @@ def setup(store):
         token TEXT, lease_until REAL, message TEXT NOT NULL DEFAULT '',
         source_kind TEXT, updated_at REAL NOT NULL, PRIMARY KEY(kind,entity_id))""")
     store.connection.commit()
+    columns = {r[1] for r in store.connection.execute("PRAGMA table_info(scoring_backfill_jobs)")}
+    if "priority" not in columns:
+        store._ensure_column("scoring_backfill_jobs", "priority", "INTEGER NOT NULL DEFAULT 0")
+        store.connection.commit()
+
+
+def enqueue_source_repair(store, entity_id):
+    setup(store)
+    document = document_for(store, "artist", entity_id)
+    if document is None:
+        raise ValueError("A saved performer profile is required.")
+    store.connection.execute("""INSERT INTO scoring_backfill_jobs(kind,entity_id,priority,updated_at)
+        VALUES ('artist',?,1,?) ON CONFLICT(kind,entity_id) DO UPDATE SET
+        priority=1,status=CASE WHEN status='running' THEN status ELSE 'queued' END,
+        not_before=0,message='Checking original CV evidence.',updated_at=excluded.updated_at""", (entity_id, time.time()))
+    store.connection.commit()
 
 
 def document_for(store, kind, entity_id):
@@ -111,8 +127,8 @@ def source_for(store, kind, entity_id, document, cv_path):
     return json.dumps({k: document.get(k) for k in ("identity", "requirements", "classification", "description")}, ensure_ascii=False)[:45000], "saved_listing"
 
 
-def extract_facts(source, kind):
-    reserve_ai_request(MODEL, OPERATION, operation_limit=DAILY_LIMIT)
+def extract_facts(source, kind, *, operation=OPERATION, operation_limit=DAILY_LIMIT):
+    reserve_ai_request(MODEL, operation, operation_limit=operation_limit)
     response = OpenAI(timeout=90, max_retries=0).responses.create(
         model=MODEL, max_output_tokens=7000,
         instructions=EXTRACTION_INSTRUCTIONS + "\nReturn only the facts object (not a wrapper). Extract facts for " + kind + ".",
@@ -152,25 +168,26 @@ def preserve_confirmations(facts, old):
 
 
 def process_next(database_path, cv_path, *, extractor=None):
-    if not background_allowance_available(MODEL, OPERATION, DAILY_LIMIT, reserve_for_users=30):
-        return False
     from storage import StageVivaStorage
     store = StageVivaStorage(database_path)
     setup(store)
     token = uuid.uuid4().hex
     try:
         db = store.connection
-        if db.execute("SELECT 1 FROM app_settings WHERE key='scoring-backfill-paused' AND value='true'").fetchone():
-            return False
+        paused = bool(db.execute("SELECT 1 FROM app_settings WHERE key='scoring-backfill-paused' AND value='true'").fetchone())
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
         db.execute("UPDATE scoring_backfill_jobs SET status='queued',token=NULL WHERE status='running' AND lease_until<?", (now,))
         if db.execute("SELECT 1 FROM scoring_backfill_jobs WHERE status='running'").fetchone():
             db.rollback(); return False
-        row = db.execute("""SELECT * FROM scoring_backfill_jobs WHERE status IN ('queued','paused') AND not_before<=?
+        row = db.execute("""SELECT * FROM scoring_backfill_jobs WHERE status IN ('queued','paused') AND not_before<=? AND (priority=1 OR ?=0)
             AND NOT (kind='artist' AND EXISTS (SELECT 1 FROM cv_analysis_jobs c WHERE c.user_id=entity_id AND c.status IN ('processing','matching')))
-            ORDER BY CASE kind WHEN 'artist' THEN 0 ELSE 1 END,updated_at LIMIT 1""", (now,)).fetchone()
+            ORDER BY priority DESC,CASE kind WHEN 'artist' THEN 0 ELSE 1 END,updated_at LIMIT 1""", (now, int(paused))).fetchone()
         if not row:
+            db.rollback(); return False
+        priority = bool(row["priority"])
+        operation, operation_limit = ("cv_scoring_evidence_repair", 20) if priority else (OPERATION, DAILY_LIMIT)
+        if not background_allowance_available(MODEL, operation, operation_limit, reserve_for_users=30):
             db.rollback(); return False
         kind, entity_id = row["kind"], row["entity_id"]
         db.execute("UPDATE scoring_backfill_jobs SET status='running',token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE kind=? AND entity_id=?", (token, now+600, now, kind, entity_id))
@@ -184,7 +201,7 @@ def process_next(database_path, cv_path, *, extractor=None):
     finally:
         store.close()
     try:
-        facts = (extractor or extract_facts)(source, kind)
+        facts = extractor(source, kind) if extractor else extract_facts(source, kind, operation=operation, operation_limit=operation_limit)
         facts["source_kind"] = source_kind
         if source_kind in {"saved_profile", "saved_listing"}:
             facts["provenance"] = "legacy_stored_reanalysis"

@@ -62,7 +62,7 @@ class ScoringCalculationTest(unittest.TestCase):
                   event(kind="award", id="award-2", evidence=["Gold medal for classical ballet in another competition"])]
         rows = {r["style"]: r for r in assess_artist(facts(events), INSTITUTIONS, TODAY)["styles"]}
         self.assertEqual(rows["classical_ballet"]["score"], 100)
-        self.assertEqual(rows["jazz"]["score"], 20)
+        self.assertIsNone(rows["jazz"]["score"])
         self.assertEqual(rows["classical_ballet"]["breakdown"]["award_bonus"], 6)
         self.assertEqual(rows["classical_ballet"]["breakdown"]["year_bonus"], 10)
 
@@ -167,7 +167,7 @@ class ScoringCalculationTest(unittest.TestCase):
     def test_old_level_labels_never_become_new_ability_scores(self):
         document = {"disciplines": [{"discipline": "ballet", "level": "very_high", "evidence": ["Ballet listed on the CV"]}]}
         result = assess_artist(legacy_facts(document, "artist"), INSTITUTIONS, TODAY)
-        self.assertEqual(result["styles"][0]["score"], 20)
+        self.assertIsNone(result["styles"][0]["score"])
 
     def test_same_facts_config_and_date_always_same_result(self):
         original = facts([event()]); before = copy.deepcopy(original)
@@ -200,7 +200,7 @@ class EvidenceStorageTest(unittest.TestCase):
         a = self.storage.get_evidence_assessment("artist", "one", self.dna)
         b = self.storage.get_evidence_assessment("artist", "two", self.dna)
         self.assertEqual(a["styles"][0]["score"], 70)
-        self.assertEqual({r["style"]: r["score"] for r in b["styles"]}, {"classical_ballet": 20, "jazz": 20})
+        self.assertEqual({r["style"]: r["score"] for r in b["styles"]}, {"classical_ballet": None, "jazz": None})
 
     def test_institution_edit_recalculates_both_sides_without_model_calls(self):
         self.storage.save_scoring_facts("artist", "one", facts([event("contemporary")]), self.dna)

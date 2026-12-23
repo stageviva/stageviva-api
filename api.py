@@ -1611,8 +1611,16 @@ def _analyse_uploaded_cv_in_background(user_id: str, cv_path: str) -> None:
         if _available_headshot_path(user_id):
             _set_cv_headshot_available(user_id, artist_dna)
         _mark_headshot_checked(user_id)
+        fact_events = artist_dna.get(FACTS_FIELD, {}).get("events", [])
         storage.upsert_artist_for_user(user_id, artist_dna)
         storage.mark_cv_profile_ready(user_id)
+        # A long public-profile response can omit private evidence rows. Audit
+        # that gap separately without delaying or rewriting the public profile.
+        if artist_dna.get("training") and not any(e.get("kind") in {"vocational", "trainee", "short_course"} for e in fact_events):
+            try:
+                scoring_backfill.enqueue_source_repair(storage, user_id)
+            except Exception as error:
+                logger.warning("Private CV evidence audit deferred (%s)", type(error).__name__)
     except Exception as error:
         logger.exception("CV analysis failed for user %s", user_id)
         # A failed analysis is not a usable upload and must never reduce the
@@ -2569,7 +2577,21 @@ def _numeric_assessment_document(kind: str, entity_id: str, storage: StageVivaSt
 @app.get("/admin/style-assessments/{kind}/{entity_id}")
 def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storage: Storage) -> dict:
     document = _numeric_assessment_document(kind, entity_id, storage)
-    return storage.get_evidence_assessment(kind, entity_id, document)
+    result = storage.get_evidence_assessment(kind, entity_id, document)
+    if kind == "artist":
+        scoring_backfill.setup(storage)
+        row = storage.connection.execute("SELECT status FROM scoring_backfill_jobs WHERE kind='artist' AND entity_id=? AND priority=1", (entity_id,)).fetchone()
+        result["refresh_status"] = row[0] if row else None
+    return result
+
+
+@app.post("/admin/style-assessments/artist/{entity_id}/refresh-source")
+def admin_refresh_artist_scoring_evidence(entity_id: str, owner: OwnerUser, storage: Storage) -> dict:
+    document = _numeric_assessment_document("artist", entity_id, storage)
+    if _latest_cv_path(entity_id) is None:
+        raise HTTPException(status_code=422, detail="No saved CV is available for this profile.")
+    scoring_backfill.enqueue_source_repair(storage, entity_id)
+    return {**storage.get_evidence_assessment("artist", entity_id, document), "refresh_status": "queued"}
 
 
 @app.post("/admin/style-assessments/opportunity/{entity_id}/refresh-source")

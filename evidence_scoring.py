@@ -83,6 +83,11 @@ adjectives such as highly physical/theatrical into disciplines.
 Keep the whole quoted source sentence for each fact, including style, status and
 dates where available. Dates must be ISO dates only if fully stated; preserve year
 or month precision otherwise. Never invent day/month values. 'Present' is allowed.
+For a CV laid out in columns or tables, copy separate EXACT contiguous fragments
+for institution, course/credit and dates. Never stitch non-adjacent text into one
+quotation or add connecting words: that quotation will fail source verification.
+Include every training programme and material credit even if style is unknown;
+do not discard schooling because the discipline is not explicit in its heading.
 For opportunities, requirements contain only required/preferred performing styles,
 the EXACT stated level wording and quotations. Do not copy the existing inferred
 low/medium/high fields. company is the named employer. role needs role_evidence;
@@ -339,6 +344,10 @@ def assess_artist(facts, institutions, today):
             kind = e.get("kind")
             if kind not in CONFIG["bases"]:
                 continue
+            if kind == "listed":
+                # Naming a skill proves neither beginner nor professional ability.
+                # In particular, omitted extraction must never become a low score.
+                continue
             if kind in {"professional", "soloist", "principal"}:
                 # Professional teaching and future credits are not evidence of
                 # having already performed at a professional company rank.
@@ -366,6 +375,7 @@ def assess_artist(facts, institutions, today):
         score = min(100, max(bases) + years + featured + awards) if bases else None
         evidence = list(dict.fromkeys(q for e in own for q in e.get("evidence", [])))[:3]
         styles.append({"style": style, "score": score,
+                       "basis": "evidence" if bases else "insufficient_evidence",
                        "confidence": "unknown" if score is None else "limited" if unreviewed or time["incomplete"] or facts.get("provenance", "").startswith("legacy") else "moderate",
                        "importance": "not_applicable", "reason": f"Highest evidence base {max(bases) if bases else 'unknown'}; professional years +{years}; featured +{featured}; awards +{awards}.",
                        "evidence": evidence, "breakdown": {"evidence_bases": breakdown, "year_bonus": years, "featured_bonus": featured, "award_bonus": awards}})
