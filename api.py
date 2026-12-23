@@ -1200,17 +1200,44 @@ def _matching_profile_questions(artist_dna: dict[str, Any]) -> list[dict[str, An
             questions.append({"id": f"performance_kind:{experience_id(entry)}",
                               "question": f"Was this professional work or a student performance? {label}",
                               "type": "single_select", "options": ["Professional work", "Student performance", "Not sure"]})
-    return questions
+    deferred = set(artist_dna.get("profile_question_deferred", []))
+    return [q for q in questions if q["id"] not in deferred]
 
 
 def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) -> list[dict]:
     assessment = storage.get_evidence_assessment("artist", user_id, dna)
     base = _matching_profile_questions(dna)
+    preferences = dna.get("preferences", {})
+    if assessment.get("version") == "career-dna-v1":
+        if not dna.get("disciplines_reviewed"):
+            base.append({"id": "all_disciplines", "question": "Which disciplines do you train or perform in? Include those missing from your CV.", "type": "multi_select", "options": ["Ballet", "Contemporary", "Jazz", "Commercial", "Urban dance", "Ballroom and Latin", "Tap", "Acting", "Singing"]})
+        if not preferences.get("preferred_countries") and not preferences.get("geography_deferred"):
+            base.append({"id": "preferred_countries", "question": "Which countries would you like to work in? Separate names with commas, or write Worldwide or Prefer not to say.", "type": "text"})
+        if preferences.get("preferred_countries") and not preferences.get("location_priority"):
+            base.append({"id": "location_priority", "question": "How important is your preferred work location?", "type": "single_select", "options": ["Flexible preference", "Strong preference", "Non-negotiable", "Prefer not to say"]})
+        # A question is keyed by fact rather than by listing, so one answer
+        # resolves the same requirement across multiple relevant opportunities.
+        from career_matching import compare
+        deferred = set(dna.get("matching_deferred", []))
+        asked = {q["id"] for q in base}
+        for oid, document in storage.list_opportunity_dnas(limit=20):
+            target = storage.get_evidence_assessment("opportunity", oid, document)
+            if target.get("version") != "career-dna-v1":
+                continue
+            preview = compare(assessment, target, dna, document)
+            if preview.get("eligibility") == "ineligible":
+                continue
+            for q in preview.get("questions", []):
+                if q["id"] not in asked and q["id"] not in deferred:
+                    base.append(q); asked.add(q["id"])
+    deferred_profile = set(dna.get("profile_question_deferred", []))
+    base = [q for q in base if q["id"] not in deferred_profile]
     if assessment["status"] == "current" and assessment["facts_status"] == "source_checked":
         # The new per-credit questions replace the old classification question;
         # never ask the same professional/student distinction twice.
         base = [q for q in base if not q["id"].startswith("performance_kind:")]
-        return [*base, *profile_fact_questions(assessment["facts"])]
+        questions = [*profile_fact_questions(assessment["facts"]), *base]
+        return questions[:4] if assessment.get("version") == "career-dna-v1" else [*base, *profile_fact_questions(assessment["facts"])]
     return base
 
 
@@ -1252,7 +1279,15 @@ def _match_artist_against_catalogue(
     # OpenAI matching is network-bound. Evaluate a small group concurrently,
     # then keep database writes serial so SQLite remains reliable.
     pending = []
+    registered = storage.connection.execute("SELECT id FROM users WHERE artist_id=?", (artist_id,)).fetchone()
     for opportunity_id, opportunity in opportunities:
+        numeric = storage.career_match(registered[0], opportunity_id) if registered else None
+        if numeric is not None:
+            storage.upsert_match(artist_id, opportunity_id, numeric)
+            matched += 1
+            if _is_actionable_match(numeric) and numeric.get("overall", {}).get("recommendation") in {"strong_match", "good_match"}:
+                queued += int(storage.queue_notification(artist_id, opportunity_id, numeric))
+            continue
         cached = prior.get(opportunity_id) or storage.cached_match(artist_id, opportunity_id, match_input_signature(artist_dna, opportunity))
         if cached is None:
             pending.append((opportunity_id, opportunity))
@@ -1297,6 +1332,14 @@ def _match_opportunity_against_registered_artists(
     matched = queued = new_matches = 0
     artist_limit = max(1, int(os.getenv("STAGEVIVA_MAX_ARTISTS_PER_OPPORTUNITY", "20")))
     for artist_id, artist_dna in storage.list_registered_artists()[:artist_limit]:
+        account = storage.connection.execute("SELECT id FROM users WHERE artist_id=?", (artist_id,)).fetchone()
+        numeric = storage.career_match(account[0], opportunity_id) if account else None
+        if numeric is not None:
+            storage.upsert_match(artist_id, opportunity_id, numeric)
+            matched += 1
+            if _is_actionable_match(numeric) and numeric.get("overall", {}).get("recommendation") in {"strong_match", "good_match"}:
+                queued += int(storage.queue_notification(artist_id, opportunity_id, numeric))
+            continue
         if storage.cached_match(artist_id, opportunity_id, match_input_signature(artist_dna, opportunity)) is not None:
             matched += 1
             continue
@@ -1327,7 +1370,9 @@ def _store_artist_and_refresh_cached_guards(
     artist_id = storage.upsert_artist_for_user(user_id, artist_dna)
     refreshed = queued = 0
     for opportunity_id, opportunity, existing_match in storage.list_cached_matches_for_artist(artist_id):
-        result = reapply_deterministic_match_guards(artist_dna, opportunity, existing_match)
+        result = storage.career_match(user_id, opportunity_id, existing=existing_match)
+        if result is None:
+            result = reapply_deterministic_match_guards(artist_dna, opportunity, existing_match)
         storage.upsert_match(artist_id, opportunity_id, result)
         refreshed += 1
         if _is_actionable_match(result) and result.get("overall", {}).get("recommendation") in {"strong_match", "good_match"}:
@@ -1379,6 +1424,10 @@ def _apply_current_location_guards(
         return matches
     for item in matches:
         original = json.dumps(item["match"], ensure_ascii=False, sort_keys=True)
+        numeric = storage.career_match(user["id"], item["opportunity_id"], existing=item["match"])
+        if numeric is not None:
+            item["match"] = numeric
+            continue
         if "stageviva_assessment" in item["match"] or "stageviva_review" in item["opportunity"]:
             guarded = reapply_deterministic_match_guards(artist["dna"], item["opportunity"], item["match"])
         else:
@@ -1645,7 +1694,15 @@ def _finish_uploaded_cv_matches(user_id: str) -> None:
     try:
         job = storage.get_cv_analysis(user_id)
         resuming = bool(job and (job.get("matching_targets_json") or job["status"] == "matching_failed"))
-        if not job or not storage.claim_cv_matching(user_id):
+        if not job:
+            return
+        artist = storage.get_artist_for_user(user_id)
+        if artist and storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone():
+            assessment = storage.get_evidence_assessment("artist", user_id, artist["dna"])
+            if assessment.get("version") == "career-dna-v1" and assessment.get("research_state") == "researching":
+                storage.defer_cv_matching(user_id, "institution_research")
+                return
+        if not storage.claim_cv_matching(user_id):
             return
         job = storage.get_cv_analysis(user_id) or job
         artist = storage.get_artist_for_user(user_id)
@@ -1886,7 +1943,64 @@ def _apply_profile_answers_locally(
         value = _answer_text(item)
         if not value:
             continue
-        if question in {"nationality", "what is your nationality?"}:
+        if value.casefold() == "prefer not to say" and not question.startswith("scoring_fact:"):
+            updated.setdefault("profile_question_deferred", []).append(question)
+            applied += 1
+            continue
+        if question.startswith("match_fact:"):
+            _, category, name = question.split(":", 2)
+            if category not in {"capability", "experience", "height", "age", "gender", "work_rights", "residence", "citizenship", "availability", "other"}:
+                continue
+            if value.casefold() == "prefer not to say":
+                updated.setdefault("matching_deferred", []).append(question)
+            else:
+                fact = value
+                if category in {"capability", "work_rights"}:
+                    if value not in {"Yes", "No"}:
+                        raise ValueError("Choose Yes, No or Prefer not to say.")
+                    fact = value == "Yes"
+                elif category in {"height", "experience", "age"}:
+                    fact = float(value)
+                    if not __import__("math").isfinite(fact) or not (100 <= fact <= 230 if category == "height" else 0 < fact < 120 if category == "age" else 0 <= fact <= 80):
+                        raise ValueError("Please enter a valid measurement or experience duration.")
+                elif category == "gender":
+                    fact = _normalise_gender(value)
+                    if fact == "unknown":
+                        raise ValueError("Confirm a casting category or choose Prefer not to say.")
+                elif category == "availability":
+                    fact = date.fromisoformat(value).isoformat()
+                elif category == "citizenship":
+                    fact = [p.strip() for p in value.split(",") if p.strip()]
+                updated.setdefault("matching_facts", {})[f"{category}:{name}"] = fact
+                if category == "height":
+                    updated.setdefault("physical", {})["height"] = f"{fact:g} cm"
+                elif category == "age":
+                    identity["age"] = int(fact)
+                elif category == "gender":
+                    identity["gender"] = fact
+                elif category == "availability":
+                    _confirm_availability(preferences, fact)
+        elif question == "all_disciplines":
+            from career_dna import discipline
+            names = {"Ballet": "classical_ballet", "Contemporary": "contemporary", "Jazz": "jazz", "Commercial": "commercial", "Urban dance": "urban_dance", "Ballroom and Latin": "ballroom_latin", "Tap": "tap", "Acting": "acting", "Singing": "singing"}
+            existing = {discipline(r.get("discipline")) for r in updated.get("disciplines", [])}
+            for name in value.split(","):
+                style = names.get(name.strip())
+                if style and style not in existing:
+                    updated.setdefault("disciplines", []).append({"discipline": style, "level": "unknown", "confidence": "unknown", "evidence": ["Performer-confirmed discipline; preparation not yet assessed"]})
+                    existing.add(style)
+            updated["disciplines_reviewed"] = True
+        elif question == "preferred_countries":
+            if value.casefold() == "prefer not to say":
+                preferences["geography_deferred"] = True
+            else:
+                preferences["preferred_countries"] = list(dict.fromkeys(p.strip() for p in value.split(",") if p.strip()))[:20]
+        elif question == "location_priority":
+            choices = {"Flexible preference": "flexible", "Strong preference": "strong", "Non-negotiable": "non_negotiable", "Prefer not to say": "deferred"}
+            if value not in choices:
+                raise ValueError("Choose how important location is to you.")
+            preferences["location_priority"] = choices[value]
+        elif question in {"nationality", "what is your nationality?"}:
             identity["nationality"] = value
         elif question in {"gender", "which gender should we use when matching gender-specific roles?"}:
             identity["gender"] = _normalise_gender(value)
@@ -2578,10 +2692,11 @@ def _numeric_assessment_document(kind: str, entity_id: str, storage: StageVivaSt
 def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storage: Storage) -> dict:
     document = _numeric_assessment_document(kind, entity_id, storage)
     result = storage.get_evidence_assessment(kind, entity_id, document)
-    if kind == "artist":
-        scoring_backfill.setup(storage)
-        row = storage.connection.execute("SELECT status FROM scoring_backfill_jobs WHERE kind='artist' AND entity_id=? AND priority=1", (entity_id,)).fetchone()
-        result["refresh_status"] = row[0] if row else None
+    scoring_backfill.setup(storage)
+    row = storage.connection.execute("SELECT status FROM scoring_backfill_jobs WHERE kind=? AND entity_id=? AND priority=1", (kind, entity_id)).fetchone()
+    result["refresh_status"] = row[0] if row else None
+    saved = storage.connection.execute("SELECT json_extract(facts_json,'$.engine_version') FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
+    result["source_refresh_requires_ai"] = bool(saved and saved[0] == "career-dna-v1")
     return result
 
 
@@ -2605,6 +2720,9 @@ def admin_artist_scoring_source(entity_id: str, owner: OwnerUser, storage: Stora
 def admin_refresh_saved_scoring_evidence(entity_id: str, owner: OwnerUser, storage: Storage) -> dict:
     from evidence_scoring import facts_from_saved_opportunity_evidence
     document = _numeric_assessment_document("opportunity", entity_id, storage)
+    saved = storage.connection.execute("SELECT json_extract(facts_json,'$.engine_version') FROM evidence_assessments WHERE kind='opportunity' AND entity_id=?", (entity_id,)).fetchone()
+    if saved and saved[0] == "career-dna-v1":
+        raise HTTPException(status_code=422, detail="Use Analyse saved announcement to refresh the career rubric and its conditions together.")
     try:
         facts = facts_from_saved_opportunity_evidence(document)
     except ValueError as error:
@@ -2612,6 +2730,13 @@ def admin_refresh_saved_scoring_evidence(entity_id: str, owner: OwnerUser, stora
     storage.save_scoring_facts("opportunity", entity_id, facts, document)
     storage.connection.commit()
     return storage.get_evidence_assessment("opportunity", entity_id, document)
+
+
+@app.post("/admin/style-assessments/opportunity/{entity_id}/reanalyse")
+def admin_reanalyse_opportunity_scoring(entity_id: str, owner: OwnerUser, storage: Storage) -> dict:
+    document = _numeric_assessment_document("opportunity", entity_id, storage)
+    scoring_backfill.enqueue_source_repair(storage, entity_id, "opportunity")
+    return {**storage.get_evidence_assessment("opportunity", entity_id, document), "refresh_status": "queued"}
 
 
 @app.put("/admin/style-assessments/{kind}/{entity_id}")
@@ -2636,17 +2761,23 @@ def admin_compare_numeric_assessments(payload: NumericStyleComparison, admin: Ow
     opportunity = _numeric_assessment_document("opportunity", payload.opportunity_id, storage)
     a = storage.get_evidence_assessment("artist", payload.user_id, artist)
     o = storage.get_evidence_assessment("opportunity", payload.opportunity_id, opportunity)
-    result = compare_assessments(a if a["status"] == "current" else {}, o if o["status"] == "current" else {})
+    if a.get("version") == "career-dna-v1" and o.get("version") == "career-dna-v1":
+        from career_matching import compare
+        result = compare(a if a["status"] == "current" else {}, o if o["status"] == "current" else {}, artist, opportunity)
+    else:
+        result = compare_assessments(a if a["status"] == "current" else {}, o if o["status"] == "current" else {})
     result.update(artist_status=a["status"], opportunity_status=o["status"])
     result["current_live_match_score"] = storage.saved_match_score_for_user(payload.user_id, payload.opportunity_id)
     return result
 
 
 class ScoringInstitutionUpdate(BaseModel):
-    name: str = Field(min_length=2, max_length=160)
+    name: str = Field(min_length=2, max_length=600)
     aliases: list[str] = Field(default_factory=list, max_length=30)
     tiers: dict[str, Literal["A", "B", "C", "Unreviewed"]] = Field(default_factory=dict, max_length=24)
     company_scores: dict[str, Annotated[int, Field(strict=True, ge=1, le=100)] | None] = Field(default_factory=dict, max_length=24)
+    training_depths: dict[str, Literal["none", "introductory", "complementary", "substantial", "specialist", "unknown"]] = Field(default_factory=dict, max_length=24)
+    primary_styles: list[str] | None = Field(default=None, max_length=9)
 
 
 @app.get("/admin/scoring-institutions")
@@ -2676,6 +2807,24 @@ def admin_scoring_backfill_status(owner: OwnerUser, storage: Storage) -> dict:
     return {**scoring_backfill.status(storage), "ai_usage": ai_usage_summary()}
 
 
+@app.get("/admin/career-matching")
+def admin_career_matching_status(owner: OwnerUser, storage: Storage) -> dict:
+    enabled = bool(storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone())
+    counts = dict(storage.connection.execute("SELECT kind,COUNT(*) FROM evidence_assessments WHERE json_extract(facts_json,'$.engine_version')='career-dna-v1' GROUP BY kind").fetchall())
+    return {"enabled": enabled, "version": "career-dna-v1", "updated_records": counts}
+
+
+class CareerMatchingSwitch(BaseModel):
+    enabled: bool
+
+
+@app.put("/admin/career-matching")
+def admin_career_matching_switch(payload: CareerMatchingSwitch, owner: OwnerUser, storage: Storage) -> dict:
+    storage.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('career-numeric-matching',?)", ("true" if payload.enabled else "false",))
+    storage.connection.commit()
+    return admin_career_matching_status(owner, storage)
+
+
 @app.post("/admin/scoring-backfill")
 def admin_start_scoring_backfill(owner: OwnerUser, storage: Storage) -> dict:
     return scoring_backfill.enqueue_all(storage)
@@ -2699,7 +2848,8 @@ def admin_save_scoring_institution(payload: ScoringInstitutionUpdate, owner: Own
     if any(not k or k == "unknown" for k in set(tiers) | set(scores)) or len(tiers) != len(payload.tiers) or len(scores) != len(payload.company_scores):
         raise HTTPException(status_code=422, detail="Choose distinct named styles for the institution ratings.")
     try:
-        return storage.save_scoring_institution(payload.name, payload.aliases, tiers, owner["id"], company_scores=scores)
+        return storage.save_scoring_institution(payload.name, payload.aliases, tiers, owner["id"], company_scores=scores,
+                   training_depths={style_key(k): v for k, v in payload.training_depths.items()}, primary_styles=payload.primary_styles)
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 

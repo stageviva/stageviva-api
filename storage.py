@@ -417,6 +417,7 @@ class StageVivaStorage:
         self._ensure_column("notification_outbox", "read_at", "TEXT")
         self._ensure_column("notification_outbox", "email_sent_at", "TEXT")
         self._ensure_column("users", "external_auth_id", "TEXT")
+        self._ensure_column("scoring_institution_research", "priority", "INTEGER NOT NULL DEFAULT 0")
         for name, declaration in {
             "matching_attempts": "INTEGER NOT NULL DEFAULT 0",
             "matching_retry_at": "TEXT", "matching_lease_until": "TEXT",
@@ -1369,6 +1370,11 @@ class StageVivaStorage:
         """, (_utc_now(), user_id))
         self.connection.commit()
 
+    def defer_cv_matching(self, user_id: str, reason: str) -> None:
+        later = (datetime.now(timezone.utc)+timedelta(seconds=60)).isoformat()
+        self.connection.execute("UPDATE cv_analysis_jobs SET matching_pause_reason=?,matching_lease_until=?,matching_updated_at=? WHERE user_id=? AND status='matching'", (reason, later, _utc_now(), user_id))
+        self.connection.commit()
+
     def complete_cv_matching(self, user_id: str, *, failed: bool = False, pause_reason: str | None = None) -> None:
         from datetime import timedelta
         job = self.get_cv_analysis(user_id) or {}
@@ -1863,14 +1869,17 @@ class StageVivaStorage:
                 json_extract(metadata_json, '$.origin') AS origin,
                 json_extract(metadata_json, '$.confidence') AS confidence,
                 json_extract(metadata_json, '$.company_score') AS company_score,
+                json_extract(metadata_json, '$.context_confirmed') AS context_confirmed,
+                json_extract(metadata_json, '$.training_depth') AS training_depth,
+                json_extract(metadata_json, '$.primary_styles') AS primary_styles,
                 json_extract(metadata_json, '$.locked') AS locked FROM scoring_institution_style_metadata"""):
-                metadata.setdefault(r["name_key"], {})[r["style"]] = {"origin": r["origin"], "confidence": r["confidence"], "locked": bool(r["locked"]), "company_score": r["company_score"]}
+                metadata.setdefault(r["name_key"], {})[r["style"]] = {"origin": r["origin"], "confidence": r["confidence"], "locked": bool(r["locked"]), "company_score": r["company_score"], "context_confirmed": bool(r["context_confirmed"]), "training_depth": r["training_depth"], "primary_styles": json.loads(r["primary_styles"] or "[]")}
         return [{"name": r["name"], "aliases": json.loads(r["aliases_json"]),
                  "tiers": json.loads(r["tiers_json"]), "actor": r["actor"], "updated_at": r["updated_at"],
                  "style_metadata": metadata.get(r["name_key"], {})}
                 for r in self.connection.execute("SELECT * FROM scoring_institutions ORDER BY name")]
 
-    def save_scoring_institution(self, name: str, aliases: list[str], tiers: dict, actor: str, *, company_scores: dict | None = None) -> dict:
+    def save_scoring_institution(self, name: str, aliases: list[str], tiers: dict, actor: str, *, company_scores: dict | None = None, training_depths: dict | None = None, primary_styles: list | None = None) -> dict:
         key = name_key(name)
         previous = next((i for i in self.list_scoring_institutions() if name_key(i["name"]) == key), None)
         # A background job may add another style while the owner edits one.
@@ -1886,13 +1895,19 @@ class StageVivaStorage:
             (key, name.strip(), json.dumps(aliases), json.dumps(tiers), actor, _utc_now()))
         self.connection.execute("""INSERT INTO scoring_institution_history
             (name_key, previous_json, next_json, actor, updated_at) VALUES (?, ?, ?, ?, ?)""",
-            (key, json.dumps(previous), json.dumps({"name": name.strip(), "aliases": aliases, "tiers": tiers, "company_scores": company_scores or {}}), actor, _utc_now()))
+            (key, json.dumps(previous), json.dumps({"name": name.strip(), "aliases": aliases, "tiers": tiers, "company_scores": company_scores or {}, "training_depths": training_depths or {}, "primary_styles": primary_styles}), actor, _utc_now()))
         company_scores = company_scores or {}
-        for style in set(tiers) | set(company_scores):
-            if previous is None or previous["tiers"].get(style) != tiers.get(style) or style in company_scores:
+        training_depths = training_depths or {}
+        for style in set(tiers) | set(company_scores) | set(training_depths):
+            if previous is None or previous["tiers"].get(style) != tiers.get(style) or style in company_scores or style in training_depths or primary_styles is not None:
                 metadata = {**((previous or {}).get("style_metadata", {}).get(style, {})), "origin": "owner", "locked": True, "confidence": "high", "reason": "Owner correction", "updated_at": _utc_now()}
                 if style in company_scores:
                     metadata["company_score"] = company_scores[style]
+                if style in training_depths:
+                    metadata["training_depth"] = training_depths[style]
+                if primary_styles is not None:
+                    metadata["primary_styles"] = primary_styles
+                metadata["context_confirmed"] = True
                 metadata.setdefault("sources", [])
                 self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (key, style, json.dumps(metadata)))
                 self.connection.execute("UPDATE scoring_institution_research SET status='complete', lease_token=NULL WHERE name_key=? AND style=? AND status!='running'", (key, style))
@@ -1914,15 +1929,15 @@ class StageVivaStorage:
                     pending[(name_key(name), style_key(style))] = {"name": name, "style": style_key(style)}
         return sorted(pending.values(), key=lambda x: (x["name"].casefold(), x["style"]))[:500]
 
-    def save_scoring_facts(self, kind: str, entity_id: str, facts: dict, document: dict) -> None:
+    def save_scoring_facts(self, kind: str, entity_id: str, facts: dict, document: dict, *, research_priority: int = 2) -> None:
         self.connection.execute("""INSERT INTO evidence_assessments (kind, entity_id, facts_json, source_signature)
             VALUES (?, ?, ?, ?) ON CONFLICT(kind, entity_id) DO UPDATE SET
             facts_json=excluded.facts_json, source_signature=excluded.source_signature""",
             (kind, entity_id, json.dumps(facts, ensure_ascii=False), document_signature(document)))
         for name, style in research_pairs(facts):
-            self.enqueue_institution_research(name, style, require_company_score=kind == "opportunity")
+            self.enqueue_institution_research(name, style, require_company_score=kind == "opportunity", require_context=facts.get("engine_version") == "career-dna-v1", priority=research_priority)
 
-    def enqueue_institution_research(self, name: str, style: str, *, require_company_score: bool = False) -> bool:
+    def enqueue_institution_research(self, name: str, style: str, *, require_company_score: bool = False, require_context: bool = False, priority: int = 1) -> bool:
         key, style = name_key(name), scoring_style(style)
         if not key or norm_institution_unknown(name) or style in {"", "unknown"}:
             return False
@@ -1937,11 +1952,13 @@ class StageVivaStorage:
             if metadata.get("locked"):
                 return False
             if json.loads(found["tiers_json"]).get(style, "Unreviewed") != "Unreviewed":
-                if not require_company_score or metadata.get("company_score") is not None or metadata.get("version") == "institution-research-v2":
+                if (not require_context or metadata.get("version") == "institution-research-v3") and (not require_company_score or metadata.get("company_score") is not None or metadata.get("version") in {"institution-research-v2", "institution-research-v3"}):
                     return False
                 self.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,attempts=0 WHERE name_key=? AND style=? AND status IN ('complete','uncertain')", (_utc_now(), key, style))
         cursor = self.connection.execute("""INSERT OR IGNORE INTO scoring_institution_research
-            (name_key, name, style, not_before, updated_at) VALUES (?, ?, ?, ?, ?)""", (key, name.strip()[:160], style, _utc_now(), _utc_now()))
+            (name_key, name, style, not_before, updated_at) VALUES (?, ?, ?, ?, ?)""", (key, name.strip()[:600], style, _utc_now(), _utc_now()))
+        if require_context:
+            self.connection.execute("UPDATE scoring_institution_research SET priority=MAX(priority,?) WHERE name_key=? AND style=?", (priority, key, style))
         return cursor.rowcount > 0
 
     def seed_institution_research(self) -> None:
@@ -1988,13 +2005,13 @@ class StageVivaStorage:
                 return None
             first = self.connection.execute("""SELECT name_key, name FROM scoring_institution_research
                 WHERE status IN ('queued','failed','uncertain','paused') AND not_before<=?
-                ORDER BY updated_at LIMIT 1""", (now,)).fetchone()
+                ORDER BY priority DESC,updated_at LIMIT 1""", (now,)).fetchone()
             if not first:
                 self.connection.commit()
                 return None
             rows = self.connection.execute("""SELECT style FROM scoring_institution_research
                 WHERE name_key=? AND status IN ('queued','failed','uncertain','paused') AND not_before<=?
-                ORDER BY style LIMIT 6""", (first["name_key"], now)).fetchall()
+                ORDER BY style LIMIT 9""", (first["name_key"], now)).fetchall()
             token = uuid.uuid4().hex
             until = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
             styles = [r["style"] for r in rows]
@@ -2024,7 +2041,7 @@ class StageVivaStorage:
                 rating = next((r for r in ratings if r["style"] == style), {"style": style, "tier": "Unreviewed", "reason": "No usable research result", "confidence": "unknown", "origin": "ai", "sources": []})
                 if not locked:
                     # Permit numeric upgrades of previously researched tiers.
-                    if tiers.get(style, "Unreviewed") == "Unreviewed":
+                    if tiers.get(style, "Unreviewed") == "Unreviewed" or rating.get("version") == "institution-research-v3":
                         tiers[style] = rating["tier"]
                     changed = True
                     self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (job["name_key"], style, json.dumps({**rating, "locked": False})))
@@ -2065,7 +2082,8 @@ class StageVivaStorage:
                 facts.setdefault("events", []).append({"id": f"self-listed-{style}", "kind": "listed", "style": style,
                     "institution": "unknown", "evidence": ["Performer-listed style; training and experience not yet confirmed"]})
         institutions = self.list_scoring_institutions(include_sources=False)
-        names = {name_key(e.get("institution")) for e in facts.get("events", [])} | {name_key(facts.get("company"))}
+        from career_dna import research_reference
+        names = {name_key(e.get("institution")) for e in facts.get("events", [])} | {name_key(research_reference(e)) for e in facts.get("events", [])} | {name_key(facts.get("company"))}
         institutions = [i for i in institutions if names & {name_key(i["name"]), *(name_key(a) for a in i["aliases"])}]
         result = assess_artist(facts, institutions, date.today()) if kind == "artist" else assess_opportunity(facts, institutions)
         calculated = copy.deepcopy(result["styles"])
@@ -2103,7 +2121,15 @@ class StageVivaStorage:
                     continue
                 if name_key(name) not in {"", "unknown"} and institution_tier_for_storage(name, style, institutions) == "Unreviewed":
                     unresolved.append({"name": name, "style": style})
-        return {**result, "mode": "shadow", "version": EVIDENCE_VERSION,
+        if facts.get("engine_version") == "career-dna-v1" and kind == "artist":
+            unresolved = result.get("research_pending", [])
+            waiting = []
+            for entry in unresolved:
+                states = [r[0] for r in self.connection.execute("SELECT status FROM scoring_institution_research WHERE name_key=?", (name_key(entry["name"]),))]
+                waiting.append({**entry, "state": "researching" if any(s in {"queued", "running", "paused", "failed"} for s in states) else "needs_information"})
+            result["research_pending"] = waiting
+            result["research_state"] = "researching" if any(e["state"] == "researching" for e in waiting) else "needs_information" if waiting else "ready"
+        return {**result, "mode": "shadow", "version": facts.get("engine_version", EVIDENCE_VERSION),
                 "as_of": date.today().isoformat(),
                 "calculation_signature": hashlib.sha256(json.dumps([signature, facts, institutions, SCORING_CONFIG, date.today().isoformat()], sort_keys=True).encode()).hexdigest(),
                 "status": "outdated" if outdated else "current", "facts_status": facts.get("provenance", "unknown"),
@@ -2172,6 +2198,33 @@ class StageVivaStorage:
                 match_json=excluded.match_json, updated_at=excluded.updated_at
         """, (artist_id, opportunity_id, json.dumps(match, ensure_ascii=False), _utc_now()))
         self.connection.commit()
+
+    def career_match(self, user_id: str, opportunity_id: str, *, existing: dict | None = None) -> dict | None:
+        """Owner-activated rollout. No AI calls; shared by generation and reads."""
+        if not self.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone():
+            return None
+        artist = self.get_artist_for_user(user_id)
+        target = self.get_opportunity_for_admin(opportunity_id)
+        if not artist or not target or not target["visible"] or target.get("hidden_reason"):
+            return None
+        a = self.get_evidence_assessment("artist", user_id, artist["dna"])
+        o = self.get_evidence_assessment("opportunity", opportunity_id, target["opportunity"])
+        if a.get("version") != "career-dna-v1" or a.get("status") != "current":
+            return None
+        if o.get("version") != "career-dna-v1" or o.get("status") != "current":
+            o = {"styles": [], "facts": {}}
+        from career_rollout import numeric_match
+        result = numeric_match(artist["dna"], target["opportunity"], a, o, existing)
+        from match_engine import _apply_gender_requirement_guard
+        result = _apply_gender_requirement_guard(artist["dna"], target["opportunity"], result)
+        result = apply_us_applicant_guard(artist["dna"], target["opportunity"], result)
+        if result.get("overall", {}).get("recommendation") == "not_recommended":
+            result["overall"]["match_score"] = None
+            result["career_match"].update(status="ineligible")
+        elif result.get("applicant_access") == "unconfirmed":
+            result["overall"].update(match_score=None, recommendation="unknown")
+            result["career_match"].update(status="pending", partial=True)
+        return result
 
     def saved_match_score_for_user(self, user_id: str, opportunity_id: str) -> int | None:
         row = self.connection.execute("""SELECT match_json FROM match_results

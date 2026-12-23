@@ -137,13 +137,35 @@ def extract_cv_text(
         try:
             document = Document(str(path))
 
-            paragraphs = [
-                paragraph.text.strip()
-                for paragraph in document.paragraphs
-                if paragraph.text.strip()
-            ]
-
-            text = "\n".join(paragraphs)
+            # CV templates commonly put all education/credits in table cells.
+            # Preserve body order and nested tables instead of losing those facts.
+            from docx.table import Table
+            from docx.text.paragraph import Paragraph
+            from docx.oxml.ns import qn
+            def blocks(element, parent):
+                for child in element:
+                    if child.tag == qn("w:p"):
+                        value = Paragraph(child, parent).text.strip()
+                        if value:
+                            yield value
+                    elif child.tag == qn("w:tbl"):
+                        table = Table(child, parent)
+                        seen = set()
+                        for row in table.rows:
+                            for cell in row.cells:
+                                if cell._tc not in seen:
+                                    seen.add(cell._tc)
+                                    yield from blocks(cell._tc, cell)
+            text = "\n".join(blocks(document.element.body, document))
+            extras = []
+            for section in document.sections:
+                for area in (section.header, section.footer):
+                    extras.extend(blocks(area._element, area))
+            text = "\n".join(dict.fromkeys([text, *extras]))
+            emphasis = [p.text.strip() for p in document.paragraphs if 0 < len(p.text.strip()) <= 120
+                        and any(run.bold for run in p.runs)]
+            if emphasis:
+                text += "\nCV formatting emphasis (a layout clue, not an ability rating):\n" + "\n".join(dict.fromkeys(emphasis))
 
         except Exception as error:
             raise ArtistAnalysisError(
@@ -190,7 +212,16 @@ def _extract_image_text(path: Path, max_characters: int, *, timeout: int = 0) ->
                     "This CV image is too large. Please reduce its resolution and try again."
                 )
             image = ImageOps.autocontrast(image.convert("L"))
-            text = pytesseract.image_to_string(image, lang="eng", timeout=timeout).strip()
+            image.thumbnail((2400, 3200))
+            text = pytesseract.image_to_string(image, lang="eng", timeout=timeout or 12).strip()
+            # Sparse/column layouts can omit an entire education sidebar.
+            # Keep both literal readings so the model can quote exact fragments.
+            try:
+                alternate = pytesseract.image_to_string(image, lang="eng", config="--psm 11", timeout=timeout or 12).strip()
+                if alternate and alternate != text:
+                    text += "\nAlternate OCR reading of the same CV (not extra credits):\n" + alternate
+            except RuntimeError:
+                pass  # A second-pass timeout must not erase the first reading.
     except ArtistAnalysisError:
         raise
     except (UnidentifiedImageError, OSError, ValueError) as error:
@@ -225,7 +256,8 @@ def _extract_scanned_pdf_text(path: Path, max_characters: int) -> str:
         with pymupdf.open(path) as document:
             # CVs should be short. The cap prevents a malformed document from
             # monopolising a worker while still covering ordinary portfolios.
-            for page in list(document)[:12]:
+            for page_index in range(min(len(document), 12)):
+                page = document[page_index]
                 pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
                 image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
                 page_text = pytesseract.image_to_string(image, lang="eng").strip()
@@ -674,6 +706,29 @@ Do not return explanations outside the JSON.
 # ANALYSE ARTIST
 # ============================================================
 
+def cv_model_input(cv_path, text):
+    """Include bounded visual layout in the same request for image CVs.
+
+    Literal facts still have to match extracted source text. Formatting alone
+    never establishes a numerical skill level or a protected personal attribute.
+    """
+    path = Path(cv_path)
+    if path.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+        return text
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    with Image.open(path) as source:
+        if source.width*source.height > 40_000_000:
+            return text
+        image = ImageOps.exif_transpose(source).convert("RGB")
+        image.thumbnail((1800, 2400))
+        buffer = BytesIO(); image.save(buffer, format="JPEG", quality=80)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return [{"role": "user", "content": [{"type": "input_text", "text": text},
+            {"type": "input_image", "image_url": "data:image/jpeg;base64,"+encoded, "detail": "high"}]}]
+
+
 def analyse_artist(
     cv_path: str,
     client: Optional[OpenAI] = None,
@@ -704,7 +759,7 @@ def analyse_artist(
         **_reasoning_options(),
         max_output_tokens=10_000,
         instructions=ANALYSIS_INSTRUCTIONS + EXTRACTION_INSTRUCTIONS,
-        input=prompt,
+        input=cv_model_input(cv_path, prompt),
         text={
             "format": {
                 "type": "json_schema",
@@ -717,10 +772,24 @@ def analyse_artist(
 
     try:
         artist = json.loads(response.output_text)
+        first_facts = take_facts({FACTS_FIELD: artist.get(FACTS_FIELD, {})}, cv_text)[FACTS_FIELD]
         artist = _normalise_artist_disciplines(artist)
         artist = _supplement_explicit_performance_disciplines(artist, cv_text)
         artist = _cap_training_only_classical_ballet(artist)
         artist = _audit_artist_dna(artist, cv_text, active_client)
+        # A concise second pass must not silently erase grounded first-pass
+        # education/credits. Merge exact source-backed facts, never model scores.
+        checked = take_facts({FACTS_FIELD: artist.get(FACTS_FIELD, {})}, cv_text)[FACTS_FIELD]
+        for collection in ("events", "abilities"):
+            rows = checked.setdefault(collection, [])
+            for row in first_facts.get(collection, []):
+                signature = (row.get("style"), row.get("institution"), row.get("kind"), tuple(row.get("evidence", []))) if collection == "events" else (row.get("name"), tuple(row.get("evidence", [])))
+                existing = {(r.get("style"), r.get("institution"), r.get("kind"), tuple(r.get("evidence", []))) if collection == "events" else (r.get("name"), tuple(r.get("evidence", []))) for r in rows}
+                if signature not in existing:
+                    rows.append(row)
+        if first_facts.get("engine_version"):
+            checked["engine_version"] = first_facts["engine_version"]
+        artist[FACTS_FIELD] = checked
         artist = _normalise_artist_disciplines(artist)
         artist = _supplement_explicit_performance_disciplines(artist, cv_text)
         artist = _cap_training_only_classical_ballet(artist)

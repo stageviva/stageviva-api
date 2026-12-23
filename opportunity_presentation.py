@@ -16,7 +16,7 @@ OPPORTUNITY_TRACKS = frozenset({"contract", "agency", "apprenticeship"})
 OPPORTUNITY_CATEGORIES = frozenset({
     "ballet", "contemporary", "jazz", "commercial", "hip_hop",
     "musical_theatre", "tap", "cruise", "acting", "singing", "modelling",
-    "circus_acro", "agency", "performing_arts",
+    "circus_acro", "agency", "performing_arts", "ballroom_latin",
 })
 
 
@@ -190,7 +190,8 @@ def opportunity_categories(opportunity: dict[str, Any]) -> list[str]:
         "contemporary": ("contemporary",),
         "jazz": ("jazz",),
         "commercial": ("commercial",),
-        "hip_hop": ("hip hop", "hip-hop"),
+        "hip_hop": ("hip hop", "hip-hop", "urban dance", "house dance", "breaking", "popping"),
+        "ballroom_latin": ("ballroom", "latin dance", "salsa", "bachata", "tango"),
         "musical_theatre": ("musical", "broadway", "singer-actor", "dancer-singer"),
         "tap": ("tap",),
         "cruise": ("cruise", "at sea", "onboard"),

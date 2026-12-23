@@ -38,15 +38,17 @@ def setup(store):
         store.connection.commit()
 
 
-def enqueue_source_repair(store, entity_id):
+def enqueue_source_repair(store, entity_id, kind="artist"):
     setup(store)
-    document = document_for(store, "artist", entity_id)
+    if kind not in {"artist", "opportunity"}:
+        raise ValueError("Unknown evidence type.")
+    document = document_for(store, kind, entity_id)
     if document is None:
         raise ValueError("A saved performer profile is required.")
     store.connection.execute("""INSERT INTO scoring_backfill_jobs(kind,entity_id,priority,updated_at)
-        VALUES ('artist',?,1,?) ON CONFLICT(kind,entity_id) DO UPDATE SET
+        VALUES (?,?,1,?) ON CONFLICT(kind,entity_id) DO UPDATE SET
         priority=1,status=CASE WHEN status='running' THEN status ELSE 'queued' END,
-        not_before=0,message='Checking original CV evidence.',updated_at=excluded.updated_at""", (entity_id, time.time()))
+        not_before=0,message='Checking saved source evidence.',updated_at=excluded.updated_at""", (kind, entity_id, time.time()))
     store.connection.commit()
 
 
@@ -70,7 +72,8 @@ def enqueue_all(store):
                 continue
             existing = store.connection.execute("SELECT source_signature,facts_json FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, row[0])).fetchone()
             current = bool(existing and existing[0] == document_signature(document)
-                           and json.loads(existing[1]).get("provenance") == "source_checked")
+                           and json.loads(existing[1]).get("provenance") == "source_checked"
+                           and json.loads(existing[1]).get("engine_version") == "career-dna-v1")
             if current and kind == "opportunity":
                 from institution_research import research_pairs
                 for name, style in research_pairs(json.loads(existing[1])):
@@ -80,6 +83,11 @@ def enqueue_all(store):
                 (kind,entity_id,status,message,updated_at) VALUES (?,?,?,?,?)""",
                 (kind, row[0], state, "Existing source assessment is current." if current else "Waiting for private analysis.", time.time()))
             count += inserted.rowcount
+            if not current and not inserted.rowcount:
+                # A completed v3 migration is not a completed career-v1 audit.
+                # Requeue explicitly requested outdated records, never reset AI usage.
+                updated = store.connection.execute("UPDATE scoring_backfill_jobs SET status='queued',not_before=0,message='Queued for the career rubric update.',updated_at=? WHERE kind=? AND entity_id=? AND status IN ('complete','needs_source','superseded','skipped')", (time.time(), kind, row[0]))
+                count += updated.rowcount
     # Retry only previously blocked research, without touching completed ratings.
     if count:
         store.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,error=NULL WHERE status IN ('failed','paused')", (datetime.now(timezone.utc).isoformat(),))
@@ -127,12 +135,13 @@ def source_for(store, kind, entity_id, document, cv_path):
     return json.dumps({k: document.get(k) for k in ("identity", "requirements", "classification", "description")}, ensure_ascii=False)[:45000], "saved_listing"
 
 
-def extract_facts(source, kind, *, operation=OPERATION, operation_limit=DAILY_LIMIT):
+def extract_facts(source, kind, *, operation=OPERATION, operation_limit=DAILY_LIMIT, cv_path=None):
     reserve_ai_request(MODEL, operation, operation_limit=operation_limit)
     response = OpenAI(timeout=90, max_retries=0).responses.create(
         model=MODEL, max_output_tokens=7000,
         instructions=EXTRACTION_INSTRUCTIONS + "\nReturn only the facts object (not a wrapper). Extract facts for " + kind + ".",
-        input=source, text={"format": {"type": "json_schema", "name": "private_scoring_facts", "strict": True, "schema": FACTS_SCHEMA}})
+        input=__import__("artist_intelligence").cv_model_input(cv_path, source) if cv_path else source,
+        text={"format": {"type": "json_schema", "name": "private_scoring_facts", "strict": True, "schema": FACTS_SCHEMA}})
     if response.status != "completed":
         raise ValueError("Analysis incomplete")
     return grounded_facts(json.loads(response.output_text), source)
@@ -147,7 +156,7 @@ def preserve_confirmations(facts, old):
                    and {norm(q) for q in e.get("evidence", [])} & {norm(q) for q in event.get("evidence", [])}]
         if len(matches) == 1:
             previous = matches[0]
-            fields = [k for k in previous.get("confirmed_fields", []) if k in {"kind", "paid", "performing", "start_date", "end_date", "style"}]
+            fields = [k for k in previous.get("confirmed_fields", []) if k in {"kind", "paid", "performing", "start_date", "end_date", "style", "training_stage", "institution", "programme"}]
             if "kind" in fields:
                 fields = list(set(fields) | {"paid", "performing"})
             event.update({k: previous[k] for k in fields if k in previous})
@@ -201,7 +210,8 @@ def process_next(database_path, cv_path, *, extractor=None):
     finally:
         store.close()
     try:
-        facts = extractor(source, kind) if extractor else extract_facts(source, kind, operation=operation, operation_limit=operation_limit)
+        facts = extractor(source, kind) if extractor else extract_facts(source, kind, operation=operation, operation_limit=operation_limit,
+                     **({"cv_path": cv_path(entity_id)} if kind == "artist" and source_kind == "original_cv" else {}))
         facts["source_kind"] = source_kind
         if source_kind in {"saved_profile", "saved_listing"}:
             facts["provenance"] = "legacy_stored_reanalysis"
@@ -221,7 +231,7 @@ def process_next(database_path, cv_path, *, extractor=None):
             else:
                 old = store.connection.execute("SELECT facts_json FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
                 facts = preserve_confirmations(facts, json.loads(old[0]) if old else {})
-                store.save_scoring_facts(kind, entity_id, facts, current)
+                store.save_scoring_facts(kind, entity_id, facts, current, research_priority=2 if priority else 1)
                 state = "complete" if facts.get("events") or facts.get("requirements") else "needs_source"
                 message = "Private scores updated." if state == "complete" else "Source did not contain enough style evidence."
             store.connection.execute("UPDATE scoring_backfill_jobs SET status=?,message=?,source_kind=?,token=NULL,updated_at=? WHERE token=?", (state, message, source_kind, time.time(), token))

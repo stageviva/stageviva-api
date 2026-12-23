@@ -1,0 +1,289 @@
+"""Versioned per-discipline career rubric. Pure calculations: no network or writes.
+
+Research supplies sourced institutional context, never a performer's score.
+Unknown facts remain unknown. Human corrections are applied by storage afterwards.
+"""
+from __future__ import annotations
+
+import calendar
+import copy
+import math
+import re
+import unicodedata
+from datetime import date
+
+from style_assessment import style_key
+
+VERSION = "career-dna-v1"
+STYLES = ("classical_ballet", "contemporary", "jazz", "commercial", "urban_dance",
+          "ballroom_latin", "tap", "acting", "singing")
+ALIASES = {"ballet": "classical_ballet", "ballet_clasico": "classical_ballet",
+           "contemporaneo": "contemporary", "contemporary_dance": "contemporary",
+           "commercial_dance": "commercial", "hip_hop": "urban_dance", "hiphop": "urban_dance",
+           "house": "urban_dance", "breaking": "urban_dance", "popping": "urban_dance",
+           "ballroom": "ballroom_latin", "latin": "ballroom_latin", "salsa": "ballroom_latin",
+           "actuar": "acting", "interpretacion": "acting", "canto": "singing", "vocal": "singing"}
+UNKNOWN = {"", "unknown", "not specified", "none", "n/a"}
+STAGES = {"recreational": (15, 25), "intermediate": (30, 40), "initial": (40, 50),
+          "advanced": (50, 60)}
+# Secondary graduation ranges are programme context, not transfers of prestige.
+SECONDARY = {
+    "classical_ballet": {"contemporary": (50, 70), "jazz": (40, 70)},
+    "contemporary": {"classical_ballet": (40, 65), "jazz": (30, 60)},
+    "musical_theatre": {"classical_ballet": (30, 60), "contemporary": (30, 60),
+                         "jazz": (55, 75), "acting": (50, 75), "singing": (50, 75),
+                         "commercial": (35, 65), "tap": (30, 65)},
+    "jazz": {"classical_ballet": (35, 60), "contemporary": (40, 65), "commercial": (35, 65)},
+}
+YEAR_ANCHORS = ((0, 0), (.5, 3), (1, 5), (2, 8), (3, 11), (5, 15), (8, 18), (12, 20))
+
+
+def norm(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def discipline(value):
+    value = "".join(c for c in unicodedata.normalize("NFKD", str(value or "")) if not unicodedata.combining(c))
+    key = style_key(value)
+    key = {"danzas_urbanas": "urban_dance", "ballroom_y_latinos": "ballroom_latin", "jazz_dance": "jazz"}.get(key, key)
+    return ALIASES.get(key, key) if ALIASES.get(key, key) in STYLES else None
+
+
+def research_reference(event):
+    """Keep campuses/programmes/productions apart in persistent cache identities."""
+    name = str(event.get("institution") or "").strip()
+    if norm(name) in UNKNOWN:
+        return ""
+    fields = ("programme", "campus") if event.get("kind") in {"vocational", "trainee", "short_course"} else ("production",)
+    context = [f"{key}: {str(event[key]).strip()}" for key in fields if norm(event.get(key)) not in UNKNOWN]
+    return name + (" [" + "; ".join(context) + "]" if context else "")
+
+
+def institution_for(reference, institutions):
+    def key(value):
+        return re.sub(r"[^\w]+", " ", norm(value)).strip()
+    found = [i for i in institutions if key(reference) in {key(i["name"]), *(key(a) for a in i.get("aliases", []))}]
+    return found[0] if len(found) == 1 else None
+
+
+def date_bounds(value, today):
+    text = norm(value)
+    if text in {"present", "current", "ongoing"}:
+        return today, today
+    try:
+        if re.fullmatch(r"\d{4}", text):
+            year = int(text)
+            return date(year, 1, 1), date(year, 12, 31)
+        if re.fullmatch(r"\d{4}-\d{2}", text):
+            year, month = map(int, text.split("-"))
+            return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
+        parsed = date.fromisoformat(text)
+        return parsed, parsed
+    except (ValueError, TypeError):
+        return None
+
+
+def professional_duration(events, today):
+    low, high, incomplete = [], [], False
+    for e in events:
+        if e.get("kind") not in {"professional", "soloist", "principal", "trainee"} or e.get("performing") is not True:
+            continue
+        start, end = date_bounds(e.get("start_date"), today), date_bounds(e.get("end_date"), today)
+        if not start or not end:
+            incomplete = True
+            continue
+        if start[0] > today:
+            continue
+        if end[1] < start[0]:
+            incomplete = True
+            continue
+        incomplete |= start[0] != start[1] or end[0] != end[1]
+        if min(end[0], today) > start[1]:
+            low.append((start[1].toordinal(), min(end[0], today).toordinal()))
+        high.append((start[0].toordinal(), min(end[1], today).toordinal()))
+    def union(spans):
+        merged = []
+        for start, end in sorted(set(spans)):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            elif end >= start:
+                merged.append((start, end))
+        # A calendar-year contract should not lose a band through leap years.
+        total = 0
+        for start, end in merged:
+            a, b = date.fromordinal(start), date.fromordinal(end)
+            years = b.year - a.year
+            anniversary = lambda y: date(y, a.month, min(a.day, calendar.monthrange(y, a.month)[1]))
+            if anniversary(a.year + years) > b:
+                years -= 1
+            last, following = anniversary(a.year + years), anniversary(a.year + years + 1)
+            total += years + (b-last).days / (following-last).days
+        return round(total, 8)
+    return {"years": union(low), "years_max": union(high), "incomplete": incomplete, "has_period": bool(high)}
+
+
+def year_bonus(years):
+    for (x1, y1), (x2, y2) in zip(YEAR_ANCHORS, YEAR_ANCHORS[1:]):
+        if years <= x2:
+            return y1 + max(0, years-x1)/(x2-x1)*(y2-y1)
+    return 20
+
+
+def bounded_score(raw):
+    # Preserve differentiation near the ceiling; automatic estimates stop at 99.
+    return max(1, min(99, round(raw if raw <= 90 else 90 + 10*(1-math.exp(-(raw-90)/10)))))
+
+
+def responsibility_bonus(event, today):
+    if event.get("kind") not in {"professional", "soloist", "principal"} or event.get("performing") is not True:
+        return 0
+    start = date_bounds(event.get("start_date"), today)
+    if start and start[0] > today:
+        return 0
+    points = {"featured": 2, "soloist": 4, "principal": 6}.get(event.get("role_responsibility"), 4 if event.get("kind") == "soloist" else 6 if event.get("kind") == "principal" else 0)
+    duration = professional_duration([event], today)
+    return points if duration["years"] >= .5 else min(2, points)
+
+
+def achievement_position(events):
+    """Training achievements position a graduate inside a range, not above it."""
+    seen, units = set(), 0
+    if any(e.get("specialisation") == "declared" for e in events):
+        units += 1
+    elif any(e.get("specialisation") == "visual" for e in events):
+        units += .5
+    for e in events:
+        key = norm(e.get("id")) if norm(e.get("id")) not in UNKNOWN else norm(" ".join(e.get("evidence", [])))
+        if key in seen:
+            continue
+        seen.add(key)
+        if e.get("kind") == "award":
+                units += 2 if e.get("achievement_strength") in {"win", "exceptional"} else .5 if e.get("achievement_strength") == "participation" else 1
+        elif e.get("kind") == "featured" or e.get("role_responsibility") in {"soloist", "principal"} and e.get("kind") == "student":
+            units += 2 if e.get("role_responsibility") == "principal" else 1
+        elif e.get("kind") == "short_course":
+            units += .5
+    return min(.9, .3 + units*.1)
+
+
+def training_range(event, style, institution):
+    if event.get("kind") == "short_course" and event.get("training_stage") in {"recreational", "intermediate"}:
+        return STAGES[event["training_stage"]]
+    meta = (institution or {}).get("style_metadata", {}).get(style, {})
+    tier = (institution or {}).get("tiers", {}).get(style, "Unreviewed")
+    if not institution or not (meta.get("context_confirmed") or meta.get("locked")):
+        return None
+    depth = meta.get("training_depth", "unknown")
+    if style == "jazz" and event.get("training_stage") == "graduated" and "classical_ballet" in meta.get("primary_styles", []) and depth == "unknown":
+        return (40, 40)  # Explicitly agreed provisional ballet-graduate prior.
+    if depth in {"none", "unknown"}:
+        return None
+    stage = event.get("training_stage", "unknown")
+    if stage in STAGES:
+        lo, hi = STAGES[stage]
+        if style == "jazz" and "classical_ballet" in meta.get("primary_styles", []):
+            return {"initial": (30, 40), "advanced": (40, 60)}.get(stage, (lo, hi))
+        offset = {"introductory": -15, "complementary": -10, "substantial": -5, "specialist": 0}[depth]
+        return max(1, lo+offset), max(1, hi+offset)
+    if stage != "graduated":
+        return None
+    if depth == "specialist":
+        return {"A": (65, 75), "B": (60, 70), "C": (55, 65)}.get(tier)
+    primary = meta.get("primary_styles", [])
+    focus = "musical_theatre" if all(s in primary for s in ("jazz", "acting", "singing")) else primary[0] if len(primary) == 1 else None
+    expected = SECONDARY.get(focus, {}).get(style)
+    if focus == "classical_ballet" and style == "contemporary" and depth == "substantial":
+        return {"C": (50, 60), "B": (55, 65), "A": (60, 70)}.get(tier)
+    if focus == "classical_ballet" and style == "jazz":
+        return (40, 55) if depth in {"introductory", "complementary"} else (50, 70)
+    if depth in {"introductory", "complementary"}:
+        return {"introductory": (10, 25), "complementary": (25, 40)}[depth]
+    if expected:
+        lo, hi = expected
+        offset = {"C": 0, "B": 5, "A": 10}.get(tier)
+        return (min(lo+offset, hi-5), min(hi, hi-10+offset)) if offset is not None else None
+    return {"introductory": (10, 25), "complementary": (25, 40), "substantial": (40, 55)}.get(depth)
+
+
+def assess_artist(facts, institutions, today):
+    events = [copy.deepcopy(e) for e in facts.get("events", []) if e.get("evidence")]
+    by_style, questions, pending = {s: [] for s in STYLES}, [], []
+    for event in events:
+        direct = discipline(event.get("style"))
+        if direct:
+            by_style[direct].append({**event, "style_origin": "cv"})
+        ref = research_reference(event)
+        institution = institution_for(ref, institutions) if ref else None
+        if event.get("kind") in {"vocational", "trainee"}:
+            if not institution:
+                if ref:
+                    pending.append({"name": ref, "style": direct or "programme"})
+            else:
+                for style, meta in institution.get("style_metadata", {}).items():
+                    if style in STYLES and style != direct and training_range(event, style, institution):
+                        by_style[style].append({**event, "style": style, "style_origin": "researched_programme"})
+            if event.get("training_stage", "unknown") == "unknown":
+                questions.append({"id": "training_stage:"+str(event.get("id")), "question": "Did you complete this programme, or which stage did you reach?", "evidence": event["evidence"]})
+        elif not direct and event.get("kind") in {"professional", "soloist", "principal"}:
+            # A company's repertoire does not prove the individual's disciplines.
+            questions.append({"id": "credit_style:"+str(event.get("id")), "question": "Which disciplines did you actually perform in this credit?", "evidence": event["evidence"]})
+    rows = []
+    for style, own in by_style.items():
+        if not own:
+            continue
+        candidates, details, limited = [], [], False
+        for e in own:
+            ref = research_reference(e)
+            inst = institution_for(ref, institutions) if ref else None
+            meta = (inst or {}).get("style_metadata", {}).get(style, {})
+            kind = e.get("kind")
+            professional_trainee = kind == "trainee" and e.get("performing") is True and type(meta.get("company_score")) is int
+            if kind in {"vocational", "trainee", "short_course"} and not professional_trainee:
+                band = training_range(e, style, inst)
+                if band:
+                    mentioned_jazz = style == "jazz" and e.get("training_stage") == "graduated" and "classical_ballet" in meta.get("primary_styles", []) and any(a.get("style_origin") == "cv" for a in own)
+                    if mentioned_jazz:
+                        band = (50, 70)
+                    position = achievement_position([a for a in own if a.get("kind") not in {"professional", "soloist", "principal"}])
+                    if mentioned_jazz and position == .3:
+                        position = 0
+                    base = band[0] + (band[1]-band[0])*position
+                    candidates.append(base)
+                    details.append({"basis": "training", "institution": ref, "range": list(band), "base": round(base, 2), "origin": e.get("style_origin")})
+                    limited |= band == (40, 40) or meta.get("confidence") in {"unknown", "limited"}
+                elif ref:
+                    pending.append({"name": ref, "style": style})
+            elif kind in {"professional", "soloist", "principal", "trainee"} and e.get("performing") is True:
+                start = date_bounds(e.get("start_date"), today)
+                if start and start[0] > today:
+                    continue
+                company = meta.get("company_score")
+                if professional_trainee and type(company) is int:
+                    company = max(1, company-12)
+                if type(company) is int and (meta.get("context_confirmed") or meta.get("locked")):
+                    period = professional_duration([e], today)
+                    exposure = min(1, period["years"])
+                    # A brief credit cannot inherit a full sustained company level.
+                    base = min(company, 45 + max(0, company-45)*(.25+.75*exposure))
+                    if e.get("role_responsibility") == "background":
+                        base = min(base, 40)
+                    candidates.append(base)
+                    details.append({"basis": "professional", "institution": ref, "company_level": company, "base": round(base, 2)})
+                    limited |= period["incomplete"] or not period["has_period"]
+                elif ref:
+                    pending.append({"name": ref, "style": style})
+        time = professional_duration([e for e in own if e.get("role_responsibility") != "background"], today)
+        years = year_bonus(time["years"])
+        responsibility = max((responsibility_bonus(e, today) for e in own), default=0)
+        unresolved = any(p["style"] in {style, "programme"} for p in pending if p["name"] in {research_reference(e) for e in own})
+        score = bounded_score(max(candidates)+years+responsibility) if candidates and not unresolved else None
+        if not candidates and not unresolved:
+            questions.append({"id": "style_evidence:"+style, "question": f"What training or performing experience do you have in {style.replace('_', ' ')}?", "evidence": list(dict.fromkeys(q for e in own for q in e.get("evidence", [])))[:3]})
+        rows.append({"style": style, "score": score, "basis": "research_pending" if unresolved else "career_evidence" if score else "insufficient_evidence",
+                     "importance": "not_applicable", "confidence": "unknown" if score is None else "limited" if limited or time["incomplete"] else "moderate",
+                     "reason": f"Best substantiated base {round(max(candidates), 2) if candidates else 'unknown'}; relevant professional time +{years:.2f}; responsibility +{responsibility}.",
+                     "evidence": list(dict.fromkeys(q for e in own for q in e.get("evidence", [])))[:3],
+                     "breakdown": {"evidence_bases": details, "year_bonus": round(years, 2), "role_bonus": responsibility, "duration": time}})
+    duration = professional_duration(events, today)
+    return {"styles": rows, "experience": {"score": None, **duration}, "questions": questions,
+            "research_pending": list({(p["name"], p["style"]): p for p in pending}.values()), "rubric_version": VERSION}

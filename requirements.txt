@@ -12,6 +12,7 @@ beautifulsoup4
 openai
 python-dotenv
 pypdf
+python-docx
 PyMuPDF
 pytesseract
 Pillow
