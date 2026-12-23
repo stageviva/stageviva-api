@@ -4,16 +4,17 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import time
 import uuid
 from datetime import datetime, timezone
 
 from openai import OpenAI
 from ai_safety import reserve_ai_request, background_allowance_available, AIRequestsDisabledError
-from evidence_scoring import FACTS_SCHEMA, ARTIST_FACTS_SCHEMA, EXTRACTION_INSTRUCTIONS, grounded_facts, document_signature, norm
+from evidence_scoring import FACTS_SCHEMA, ARTIST_FACTS_SCHEMA, ARTIST_EXTRACTION_INSTRUCTIONS, EXTRACTION_INSTRUCTIONS, grounded_facts, document_signature, norm
 from source_references import indexed_source
 
-MODEL = "gpt-4o-mini"
+MODEL = os.getenv("STAGEVIVA_CAREER_FACTS_MODEL", "gpt-5.4-mini")
 OPERATION = "scoring_backfill"
 DAILY_LIMIT = 100
 
@@ -141,8 +142,9 @@ def extract_facts(source, kind, *, operation=OPERATION, operation_limit=DAILY_LI
     indexed = indexed_source(source)
     response = OpenAI(timeout=90, max_retries=0).responses.create(
         model=MODEL, max_output_tokens=7000,
-        instructions=EXTRACTION_INSTRUCTIONS + "\nReturn only the facts object (not a wrapper). Extract facts for " + kind + ".",
+        instructions=(ARTIST_EXTRACTION_INSTRUCTIONS if kind == "artist" else EXTRACTION_INSTRUCTIONS) + "\nReturn only the facts object (not a wrapper). Extract facts for " + kind + ".",
         input=__import__("artist_intelligence").cv_model_input(cv_path, indexed) if cv_path else indexed,
+        **({"reasoning": {"effort": "low"}} if MODEL.startswith("gpt-5") else {}),
         text={"format": {"type": "json_schema", "name": "private_scoring_facts", "strict": True, "schema": ARTIST_FACTS_SCHEMA if kind == "artist" else FACTS_SCHEMA}})
     if response.status != "completed":
         raise ValueError("Analysis incomplete")

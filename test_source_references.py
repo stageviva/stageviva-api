@@ -99,6 +99,9 @@ class SourceReferenceTest(unittest.TestCase):
         self.assertIn("[" + ref + "]", call["input"])
         self.assertEqual(call["text"]["format"]["schema"], ARTIST_FACTS_SCHEMA)
         self.assertNotIn("requirements", ARTIST_FACTS_SCHEMA["properties"])
+        self.assertIn("every college", call["instructions"])
+        self.assertIn("performing=true", call["instructions"])
+        self.assertIn("named languages individually", call["instructions"])
         self.assertEqual(result["events"][0]["evidence"], ["Fictional Ballet | Company dancer"])
 
 
