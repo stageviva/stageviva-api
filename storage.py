@@ -1957,8 +1957,9 @@ class StageVivaStorage:
                 self.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,attempts=0 WHERE name_key=? AND style=? AND status IN ('complete','uncertain')", (_utc_now(), key, style))
         cursor = self.connection.execute("""INSERT OR IGNORE INTO scoring_institution_research
             (name_key, name, style, not_before, updated_at) VALUES (?, ?, ?, ?, ?)""", (key, name.strip()[:600], style, _utc_now(), _utc_now()))
-        if require_context:
-            self.connection.execute("UPDATE scoring_institution_research SET priority=MAX(priority,?) WHERE name_key=? AND style=?", (priority, key, style))
+        # Priority belongs to the triggering CV/import, including older-format
+        # facts; it must not depend on whether curriculum context is required.
+        self.connection.execute("UPDATE scoring_institution_research SET priority=MAX(priority,?) WHERE name_key=? AND style=?", (priority, key, style))
         return cursor.rowcount > 0
 
     def seed_institution_research(self) -> None:
@@ -1995,7 +1996,7 @@ class StageVivaStorage:
         return [dict(r) for r in self.connection.execute("""SELECT name, style, status, attempts,
             not_before, error FROM scoring_institution_research ORDER BY updated_at DESC LIMIT 500""")]
 
-    def claim_institution_research(self) -> dict | None:
+    def claim_institution_research(self, *, minimum_priority: int = 0) -> dict | None:
         now = _utc_now()
         self.connection.execute("BEGIN IMMEDIATE")
         try:
@@ -2004,8 +2005,8 @@ class StageVivaStorage:
                 self.connection.commit()
                 return None
             first = self.connection.execute("""SELECT name_key, name FROM scoring_institution_research
-                WHERE status IN ('queued','failed','uncertain','paused') AND not_before<=?
-                ORDER BY priority DESC,updated_at LIMIT 1""", (now,)).fetchone()
+                WHERE status IN ('queued','failed','uncertain','paused') AND not_before<=? AND priority>=?
+                ORDER BY priority DESC,updated_at LIMIT 1""", (now, minimum_priority)).fetchone()
             if not first:
                 self.connection.commit()
                 return None

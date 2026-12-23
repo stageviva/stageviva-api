@@ -51,7 +51,7 @@ class ResearchGroundingTest(unittest.TestCase):
         self.assertEqual(json.loads(request["input"]), {"institution": "Fictional School", "styles": ["classical_ballet", "contemporary"]})
         self.assertEqual(request["tool_choice"], "required")
         self.assertEqual(request["max_tool_calls"], 2)
-        self.assertEqual(self.reserve.call_args.kwargs["operation_limit"], 20)
+        self.assertEqual(self.reserve.call_args.kwargs["operation_limit"], 100)
 
     def test_no_search_or_fabricated_quote_or_unsupported_url_does_not_assign_a_tier(self):
         for kwargs, row in (({"searched": False}, rating()), ({}, rating(evidence=[{"url": OFFICIAL, "quote": "An invented ranking that is not present on the source page", "kind": "official"}])), ({"allowed": []}, rating())):
@@ -96,6 +96,8 @@ class ResearchQueueTest(unittest.TestCase):
     def setUp(self):
         allowance = patch.object(research, "background_allowance_available", return_value=True)
         allowance.start(); self.addCleanup(allowance.stop)
+        usage = patch.object(research, "ai_usage_summary", return_value={"available": True, "remaining": 500, "operations": {}})
+        usage.start(); self.addCleanup(usage.stop)
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "fixture.db"
         self.store = StageVivaStorage(self.path); self.addCleanup(self.store.close)
@@ -112,6 +114,7 @@ class ResearchQueueTest(unittest.TestCase):
         jobs = self.store.institution_research_jobs()
         self.assertEqual([(j["name"], j["style"]) for j in jobs], [("Royal Ballet School", "contemporary")])
         self.assertFalse(self.store.enqueue_institution_research("Royal Ballet School", "ballet"))
+        self.assertEqual(self.store.connection.execute("SELECT MAX(priority) FROM scoring_institution_research").fetchone()[0], 2)
 
     def test_duplicate_names_and_known_aliases_reuse_the_same_job(self):
         self.queue(); self.queue(name="Fictional School")
@@ -129,6 +132,62 @@ class ResearchQueueTest(unittest.TestCase):
             self.assertIsNone(other.claim_institution_research())
         finally:
             other.close()
+
+    def test_new_cv_or_opportunity_overtakes_older_queued_research(self):
+        self.queue(name="Older catalogue company")
+        self.store.enqueue_institution_research("New CV college", "ballet", priority=2)
+        self.store.enqueue_institution_research("New CV college", "contemporary", priority=2)
+        self.store.connection.commit()
+        job = self.store.claim_institution_research()
+        self.assertEqual(job["name"], "New CV college")
+        self.assertEqual(len(job["styles"]), 2)
+
+    def test_first_twenty_used_slots_protect_remaining_capacity_from_old_work(self):
+        self.queue(name="Older company")
+        fake = Mock(return_value=[self.result()])
+        usage = {"available": True, "remaining": 400, "operations": {"institution_research": 20}}
+        with patch.object(research, "ai_usage_summary", return_value=usage), patch.object(research, "require_ai_requests_enabled"):
+            self.assertFalse(research.process_next_research(self.path, researcher=fake))
+            fake.assert_not_called()
+            self.store.enqueue_institution_research("New audition company", "ballet", priority=2)
+            self.store.connection.commit()
+            self.assertTrue(research.process_next_research(self.path, researcher=fake))
+        fake.assert_called_once_with("New audition company", ["classical_ballet"])
+        self.assertEqual(next(j for j in self.store.institution_research_jobs() if j["name"] == "Older company")["status"], "queued")
+
+    def test_final_global_allowance_is_available_for_new_records_only(self):
+        self.queue(name="Older company")
+        fake = Mock(return_value=[self.result()])
+        usage = {"available": True, "remaining": 30, "operations": {"institution_research": 3}}
+        with patch.object(research, "ai_usage_summary", return_value=usage), patch.object(research, "require_ai_requests_enabled"):
+            self.assertFalse(research.process_next_research(self.path, researcher=fake))
+            self.store.enqueue_institution_research("New CV company", "ballet", priority=2)
+            self.store.connection.commit()
+            self.assertTrue(research.process_next_research(self.path, researcher=fake))
+        fake.assert_called_once_with("New CV company", ["classical_ballet"])
+
+    def test_higher_quota_recovers_budget_pauses_without_resetting_failures_or_usage(self):
+        self.store.enqueue_institution_research("Current college", "ballet", priority=2)
+        tomorrow = (datetime.now(timezone.utc)+timedelta(days=1)).isoformat()
+        self.store.connection.execute("UPDATE scoring_institution_research SET status='paused',not_before=?,error='Waiting for the AI allowance to reset'", (tomorrow,))
+        self.queue(name="Unavailable website")
+        self.store.connection.execute("UPDATE scoring_institution_research SET status='failed',not_before=?,error='Source failure' WHERE name='Unavailable website'", (tomorrow,))
+        self.store.connection.commit()
+        with patch.object(research, "require_ai_requests_enabled"):
+            self.assertTrue(research.process_next_research(self.path, researcher=Mock(return_value=[self.result()])))
+        jobs = {j["name"]: j for j in self.store.institution_research_jobs()}
+        self.assertEqual(jobs["Current college"]["status"], "complete")
+        self.assertEqual(jobs["Unavailable website"]["status"], "failed")
+        self.assertEqual(jobs["Unavailable website"]["not_before"], tomorrow)
+
+    def test_exhausted_total_quota_never_claims_an_urgent_job(self):
+        self.store.enqueue_institution_research("New CV college", "ballet", priority=2)
+        self.store.connection.commit()
+        fake = Mock()
+        with patch.object(research, "background_allowance_available", return_value=False):
+            self.assertFalse(research.process_next_research(self.path, researcher=fake))
+        fake.assert_not_called()
+        self.assertEqual(self.store.institution_research_jobs()[0]["attempts"], 0)
 
     def test_restart_recovers_expired_leases_and_rejects_stale_results(self):
         self.queue(); old = self.store.claim_institution_research()
@@ -190,6 +249,10 @@ class ResearchQueueTest(unittest.TestCase):
             self.assertEqual(job["status"], state)
             self.assertNotIn("sensitive", job["error"])
             self.assertGreater(datetime.fromisoformat(job["not_before"]), datetime.now(timezone.utc))
+            # Isolate each provider outcome: restored allowance now legitimately
+            # makes a quota-paused fixture eligible before the next case.
+            self.store.connection.execute("DELETE FROM scoring_institution_research WHERE name=?", (state,))
+            self.store.connection.commit()
 
     def test_disallowed_model_never_claims_or_spends_on_research(self):
         self.queue()
@@ -204,6 +267,7 @@ class ResearchQueueTest(unittest.TestCase):
         self.store.save_scoring_facts("opportunity", "fictional-opportunity", f, {})
         self.store.connection.commit()
         self.assertEqual({j["style"] for j in self.store.institution_research_jobs()}, {"classical_ballet", "contemporary"})
+        self.assertEqual(self.store.connection.execute("SELECT MIN(priority) FROM scoring_institution_research").fetchone()[0], 2)
 
 
 class ResearchAccessTest(unittest.TestCase):
@@ -219,4 +283,14 @@ class ResearchAccessTest(unittest.TestCase):
             response = self.client.get("/admin/scoring-institutions/research", headers=self.headers)
             self.assertEqual(response.status_code, 200)
             self.assertIn("model_ready", response.json())
+            self.assertEqual(response.json()["daily_limit"], 100)
+            self.assertEqual(response.json()["reserved_for_new_records"], 80)
             self.assertEqual(response.json()["jobs"], [])
+
+    def test_health_reports_effective_limits_without_private_usage(self):
+        import api
+        with patch.dict(api.os.environ, {"STAGEVIVA_AI_DAILY_REQUEST_LIMIT": "500", "STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT": "100"}):
+            body = self.client.get("/health").json()
+        self.assertEqual(body["institution_research"], {"daily_limit": 100, "background_daily_ceiling": 20, "reserved_for_new_records": 80})
+        self.assertEqual(body["daily_ai_request_limit"], 500)
+        self.assertNotIn("operations", body)

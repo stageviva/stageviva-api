@@ -24,6 +24,8 @@ services:
         value: "100"
       - key: STAGEVIVA_AI_USAGE_STATE_PATH
         value: /var/data/ai-request-usage.json
+      - key: STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT
+        value: "100"
       - key: STAGEVIVA_MAX_MATCHES_PER_REFRESH
         value: "20"
       - key: STAGEVIVA_MAX_ARTISTS_PER_OPPORTUNITY

@@ -12,13 +12,20 @@ from urllib.parse import urlsplit, urlunsplit
 
 from openai import OpenAI
 
-from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, reserve_ai_request, background_allowance_available
+from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, reserve_ai_request, background_allowance_available, ai_usage_summary
 from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
 VERSION = "institution-research-v3"
 MODEL = os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_MODEL", "gpt-5.4-mini")
 ACTOR = "institution-research"
+
+
+def research_limits():
+    daily = int(os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT", "100"))
+    background = min(20, max(0, daily // 5))
+    return {"daily_limit": daily, "background_daily_ceiling": background,
+            "reserved_for_new_records": max(0, daily-background)}
 
 
 class VisiblePageText(HTMLParser):
@@ -191,7 +198,7 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_public_html
     styles = list(dict.fromkeys(style_key(s) for s in styles))[:9]
     if not styles or not name_key(name):
         raise ValueError("An institution name and performing styles are required.")
-    reserve_ai_request(MODEL, "institution_research", operation_limit=int(os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT", "20")))
+    reserve_ai_request(MODEL, "institution_research", operation_limit=research_limits()["daily_limit"])
     response = (client or OpenAI(timeout=90, max_retries=0)).responses.create(
         model=MODEL, tools=[{"type": "web_search"}], tool_choice="required", max_tool_calls=2,
         include=["web_search_call.action.sources"], reasoning={"effort": "low"}, max_output_tokens=8500,
@@ -273,7 +280,8 @@ def process_next_research(database_path, *, researcher=None):
     # Respect the existing global AI/model safeguards before opening a claim.
     if not enabled():
         return False
-    if not background_allowance_available(MODEL, "institution_research", int(os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT", "20")), reserve_for_users=30):
+    limits = research_limits()
+    if not background_allowance_available(MODEL, "institution_research", limits["daily_limit"], reserve_for_users=0):
         return False
     try:
         require_ai_requests_enabled(MODEL)
@@ -285,7 +293,17 @@ def process_next_research(database_path, *, researcher=None):
         pause = store.connection.execute("SELECT value FROM app_settings WHERE key='institution-provider-pause'").fetchone()
         if pause and float(pause[0]) > time.time():
             return False
-        job = store.claim_institution_research()
+        usage = ai_usage_summary()
+        used = usage.get("operations", {}).get("institution_research", 0)
+        # Old catalogue work may use the first 20 slots at most. Preserve the
+        # remaining 80 for current CVs/imports, and the final global allowance
+        # for user work rather than background research.
+        minimum_priority = 2 if used >= limits["background_daily_ceiling"] or usage.get("remaining", 0) <= 30 else 0
+        # Raising the ceiling should unblock budget-paused jobs today. Never
+        # reset usage, failed-source backoffs, or provider authentication holds.
+        store.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,error=NULL WHERE status='paused' AND error='Waiting for the AI allowance to reset'", (datetime.now(timezone.utc).replace(microsecond=0).isoformat(),))
+        store.connection.commit()
+        job = store.claim_institution_research(minimum_priority=minimum_priority)
     finally:
         store.close()
     if job is None:

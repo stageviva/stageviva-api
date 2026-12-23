@@ -736,8 +736,10 @@ app.add_middleware(
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    payload = {"status": "ok", "service": "stageviva-api"}
+def health() -> dict[str, Any]:
+    payload = {"status": "ok", "service": "stageviva-api",
+               "institution_research": institution_research.research_limits(),
+               "daily_ai_request_limit": int(os.getenv("STAGEVIVA_AI_DAILY_REQUEST_LIMIT", "100"))}
     if revision := os.getenv("RENDER_GIT_COMMIT", ""):
         payload["revision"] = revision[:12]
     return payload
@@ -2799,7 +2801,7 @@ def admin_institution_research_status(owner: OwnerUser, storage: Storage) -> dic
     except AIRequestsDisabledError:
         ready = False
     return {"enabled": institution_research.enabled(), "model_ready": ready,
-            "model": institution_research.MODEL, "jobs": storage.institution_research_jobs()}
+            "model": institution_research.MODEL, **institution_research.research_limits(), "jobs": storage.institution_research_jobs()}
 
 
 @app.get("/admin/scoring-backfill")

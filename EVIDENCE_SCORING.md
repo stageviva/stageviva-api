@@ -144,8 +144,13 @@ Owner changes lock the changed styles; delayed AI results cannot overwrite them.
 Already-known styles are skipped. Uncertain research is checked again after 30
 days. Failures back off; three failures switch to a longer recheck interval.
 Allowance exhaustion pauses until the following day. Research has a separate
-20-request daily cap (`STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT`) inside the
-existing global budget, rather than a larger global allowance. Hosted search
+100-request daily cap (`STAGEVIVA_INSTITUTION_RESEARCH_DAILY_LIMIT`) inside the
+existing global budget, rather than a larger global allowance. Current CVs and
+opportunity imports take priority; once 20 total investigations have run that day,
+older-record research stops, protecting the remaining 80 slots. The last 30 global
+operations are also available only for current records, not older research.
+Quota-paused research resumes when allowance becomes available without resetting
+the usage ledger or bypassing failed-source/provider backoffs. Hosted search
 also carries provider tool charges, bounded to two calls per research request.
 
 Source pages are fetched outside database transactions. Scores refresh from
