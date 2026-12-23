@@ -44,10 +44,30 @@ class SourceReferenceTest(unittest.TestCase):
         self.assertEqual(result["events"], [])
         self.assertEqual(result["grounding_report"]["rejected"][0]["id"], "foreign")
 
+    def test_model_copying_full_displayed_reference_still_resolves_literal_fragment(self):
+        ref = list(registry(SOURCE))[4]
+        for evidence in (f"[{ref}] Fictional Ballet | Company dancer", f"{ref} Fictional Ballet | Company dancer",
+                         f"[{ref}] rewritten words must never become stored evidence"):
+            result = grounded_facts({"events": [{"id": "contract", "evidence": [evidence]}]}, SOURCE)
+            self.assertEqual(result["events"][0]["evidence"], ["Fictional Ballet | Company dancer"])
+        foreign = next(iter(registry("Entirely different document source")))
+        result = grounded_facts({"events": [{"id": "foreign", "evidence": [f"[{foreign}] Fictional Ballet | Company dancer"]}]}, SOURCE)
+        self.assertEqual(result["events"], [])
+
     def test_rewritten_stitched_quotes_still_fail(self):
         result = grounded_facts({"events": [{"id": "made-up-quote", "evidence": [
             "Fictional Dance College Full Scholarship 2023 - 2026"]}]}, SOURCE)
         self.assertEqual(result["events"], [])
+
+    def test_short_standalone_language_and_skill_lines_are_not_lost(self):
+        source = "SKILLS\nEnglish\nTap\nPartnering\n"
+        refs = {value: key for key, value in registry(source).items()}
+        raw = {"abilities": [{"name": name, "present": True, "evidence": [f"[{refs[name]}] {name}"]}
+                             for name in ("English", "Tap")]}
+        result = grounded_facts(raw, source)
+        self.assertEqual([row["name"] for row in result["abilities"]], ["English", "Tap"])
+        result = grounded_facts({"abilities": [{"name": "Partner", "evidence": ["Partner"]}]}, source)
+        self.assertEqual(result["abilities"], [])
 
     def test_public_evidence_is_resolved_without_changing_user_identity(self):
         ref = list(registry(SOURCE))[1]

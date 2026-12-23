@@ -176,8 +176,12 @@ def name_key(value):
 def quotes(values, source=None):
     if not isinstance(values, list):
         return []
+    # CV skill columns often contain whole lines such as 'Tap' or 'English'.
+    # Keep these only as exact complete source lines, never short substrings.
+    source_lines = {norm(line) for line in source.splitlines()} if isinstance(source, str) else set()
     return list(dict.fromkeys(q.strip()[:1200] for q in values if isinstance(q, str)
-                             and len(q.strip()) >= 8 and (source is None or norm(q) in norm(source))))[:3]
+                             and (len(q.strip()) >= 8 or (len(q.strip()) >= 3 and norm(q) in source_lines))
+                             and (source is None or norm(q) in norm(source))))[:3]
 
 
 def grounded_facts(raw, source):

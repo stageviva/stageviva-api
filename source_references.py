@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import re
 
 
 def registry(source):
@@ -29,8 +30,10 @@ def resolve(document, source):
     refs = registry(source)
     def evidence(value):
         if isinstance(value, str):
-            ref = value.strip().strip("[]").casefold()
-            return refs.get(ref, value)
+            # Models may copy the whole displayed '[id] literal text' line.
+            # The document-bound ID selects the stored source, never its tail.
+            match = re.fullmatch(r"\[?(svref:[0-9a-f]{10}:\d{4,})\]?(?:\s+.*)?", value.strip(), re.I | re.S)
+            return refs.get(match[1].casefold(), value) if match else value
         if isinstance(value, list):
             return [evidence(item) for item in value]
         return value
