@@ -1,6 +1,6 @@
 """Strict Structured Outputs schema for StageViva Artist Intelligence."""
 from style_assessment import ASSESSMENT_FIELDS
-from evidence_scoring import FACTS_FIELDS
+from evidence_scoring import FACTS_FIELDS, FACTS_FIELD, ARTIST_FACTS_SCHEMA
 
 # ============================================================
 # SHARED VOCABULARY
@@ -563,4 +563,5 @@ __all__ = [
 ]
 
 # Follow-up enrichment updates public profile facts, never private score evidence.
+ARTIST_SCHEMA["properties"][FACTS_FIELD] = ARTIST_FACTS_SCHEMA
 ARTIST_ENRICHMENT_SCHEMA = _object({key: value for key, value in ARTIST_SCHEMA["properties"].items() if key not in FACTS_FIELDS})

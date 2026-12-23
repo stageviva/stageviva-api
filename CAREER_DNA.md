@@ -275,3 +275,14 @@ casos con datos conocidos/desconocidos, preferencias regionales y restricciones,
 y comparar resultados con CV/ofertas reales. Mantener el cálculo masivo pausado
 hasta calibrar la valoración de capacidad. No lanzar investigaciones o migraciones
 adicionales ni cambiar presupuestos al guardar este documento.
+
+Evidence extraction follow-up:
+- Source fragments have document-bound svref identifiers. The model cites IDs;
+  storage resolves them to literal text before grounding. Foreign/stiched quotes
+  remain rejected, with owner-only rejection diagnostics.
+- CV extraction uses an artist-only private schema so opportunity conditions do
+  not crowd out programmes and performing credits. Unknown styles remain valid
+  research inputs; no institution prestige is invented during extraction.
+- A CV in matching may await evidence research. Private repairs block only active
+  CV extraction, with source/signature checks before saving, avoiding deadlock.
+- Public career matching and bulk migration remain paused pending real calibration.

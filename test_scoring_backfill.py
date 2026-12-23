@@ -124,6 +124,22 @@ class BackfillTest(unittest.TestCase):
         self.assertFalse(self.run_job(fake))
         self.assertEqual(fake.call_count, 1)
 
+    def test_waiting_matching_does_not_deadlock_private_evidence_research(self):
+        self.store.start_cv_analysis(self.uid)
+        self.store.connection.execute("UPDATE cv_analysis_jobs SET status='matching' WHERE user_id=?", (self.uid,))
+        self.store.connection.commit()
+        backfill.enqueue_source_repair(self.store, self.uid)
+        self.assertTrue(self.run_job())
+        self.assertEqual(backfill.status(self.store)["counts"], {"complete": 1})
+        self.assertEqual(self.store.get_cv_analysis(self.uid)["status"], "matching")
+
+    def test_active_cv_extraction_cannot_be_overwritten_by_private_repair(self):
+        self.store.start_cv_analysis(self.uid)
+        backfill.enqueue_source_repair(self.store, self.uid)
+        extract = Mock(return_value=facts([event()]))
+        self.assertFalse(self.run_job(extract))
+        extract.assert_not_called()
+
     def test_owner_numeric_override_survives_private_reanalysis(self):
         document = backfill.document_for(self.store, "artist", self.uid)
         self.store.correct_evidence_assessment("artist", self.uid, [{"style": "classical_ballet", "score": 77,

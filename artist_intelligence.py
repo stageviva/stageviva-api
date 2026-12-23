@@ -14,6 +14,7 @@ from ai_safety import reserve_ai_request
 from artist_schema import ARTIST_SCHEMA, ARTIST_ENRICHMENT_SCHEMA
 from evidence_scoring import EXTRACTION_INSTRUCTIONS, FACTS_FIELD, take_facts
 from artist_profile import normalise_profile
+from source_references import indexed_source, resolve as resolve_source_references
 
 
 # Structured CV extraction needs fast, reliable JSON rather than long-form
@@ -749,7 +750,7 @@ def analyse_artist(
     prompt = (
         f"CV TEXT "
         f"(the only factual source for extraction):\n"
-        f"{cv_text}"
+        f"{indexed_source(cv_text)}"
     )
 
     reserve_ai_request(ARTIST_ANALYSIS_MODEL, "artist_analysis")
@@ -771,7 +772,7 @@ def analyse_artist(
     )
 
     try:
-        artist = json.loads(response.output_text)
+        artist = resolve_source_references(json.loads(response.output_text), cv_text)
         first_facts = take_facts({FACTS_FIELD: artist.get(FACTS_FIELD, {})}, cv_text)[FACTS_FIELD]
         artist = _normalise_artist_disciplines(artist)
         artist = _supplement_explicit_performance_disciplines(artist, cv_text)
@@ -889,7 +890,7 @@ Use the CV as the sole source. Preserve correct draft content; do not invent
 facts. Return only JSON matching the schema.
 """,
         input=(
-            f"SOURCE CV:\n{cv_text}\n\n"
+            f"SOURCE CV:\n{indexed_source(cv_text)}\n\n"
             f"MATERIAL CREDIT LINES TO CHECK:\n{json.dumps(candidates, ensure_ascii=False)}\n\n"
             f"DRAFT ARTIST DNA:\n{json.dumps(artist, ensure_ascii=False)}"
         ),
@@ -903,7 +904,7 @@ facts. Return only JSON matching the schema.
         },
     )
     try:
-        return json.loads(response.output_text)
+        return resolve_source_references(json.loads(response.output_text), cv_text)
     except json.JSONDecodeError as error:
         raise ArtistAnalysisError("OpenAI returned invalid quality-control output.") from error
 

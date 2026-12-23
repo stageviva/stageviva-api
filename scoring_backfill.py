@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 
 from openai import OpenAI
 from ai_safety import reserve_ai_request, background_allowance_available, AIRequestsDisabledError
-from evidence_scoring import FACTS_SCHEMA, EXTRACTION_INSTRUCTIONS, grounded_facts, document_signature, norm
+from evidence_scoring import FACTS_SCHEMA, ARTIST_FACTS_SCHEMA, EXTRACTION_INSTRUCTIONS, grounded_facts, document_signature, norm
+from source_references import indexed_source
 
 MODEL = "gpt-4o-mini"
 OPERATION = "scoring_backfill"
@@ -137,11 +138,12 @@ def source_for(store, kind, entity_id, document, cv_path):
 
 def extract_facts(source, kind, *, operation=OPERATION, operation_limit=DAILY_LIMIT, cv_path=None):
     reserve_ai_request(MODEL, operation, operation_limit=operation_limit)
+    indexed = indexed_source(source)
     response = OpenAI(timeout=90, max_retries=0).responses.create(
         model=MODEL, max_output_tokens=7000,
         instructions=EXTRACTION_INSTRUCTIONS + "\nReturn only the facts object (not a wrapper). Extract facts for " + kind + ".",
-        input=__import__("artist_intelligence").cv_model_input(cv_path, source) if cv_path else source,
-        text={"format": {"type": "json_schema", "name": "private_scoring_facts", "strict": True, "schema": FACTS_SCHEMA}})
+        input=__import__("artist_intelligence").cv_model_input(cv_path, indexed) if cv_path else indexed,
+        text={"format": {"type": "json_schema", "name": "private_scoring_facts", "strict": True, "schema": ARTIST_FACTS_SCHEMA if kind == "artist" else FACTS_SCHEMA}})
     if response.status != "completed":
         raise ValueError("Analysis incomplete")
     return grounded_facts(json.loads(response.output_text), source)
@@ -190,7 +192,7 @@ def process_next(database_path, cv_path, *, extractor=None):
         if db.execute("SELECT 1 FROM scoring_backfill_jobs WHERE status='running'").fetchone():
             db.rollback(); return False
         row = db.execute("""SELECT * FROM scoring_backfill_jobs WHERE status IN ('queued','paused') AND not_before<=? AND (priority=1 OR ?=0)
-            AND NOT (kind='artist' AND EXISTS (SELECT 1 FROM cv_analysis_jobs c WHERE c.user_id=entity_id AND c.status IN ('processing','matching')))
+            AND NOT (kind='artist' AND EXISTS (SELECT 1 FROM cv_analysis_jobs c WHERE c.user_id=entity_id AND c.status='processing'))
             ORDER BY priority DESC,CASE kind WHEN 'artist' THEN 0 ELSE 1 END,updated_at LIMIT 1""", (now, int(paused))).fetchone()
         if not row:
             db.rollback(); return False
@@ -225,7 +227,9 @@ def process_next(database_path, cv_path, *, extractor=None):
             active = store.connection.execute("SELECT 1 FROM scoring_backfill_jobs WHERE token=? AND status='running'", (token,)).fetchone()
             if not active:
                 store.connection.rollback(); return True
-            uploading = kind == "artist" and store.connection.execute("SELECT 1 FROM cv_analysis_jobs WHERE user_id=? AND status IN ('processing','matching')", (entity_id,)).fetchone()
+            # Matching can be waiting for this evidence/research. Only an active
+            # CV extraction changes the source; blocking matching deadlocks both.
+            uploading = kind == "artist" and store.connection.execute("SELECT 1 FROM cv_analysis_jobs WHERE user_id=? AND status='processing'", (entity_id,)).fetchone()
             if current is None or uploading or document_signature(current) != signature or hashlib.sha256(refreshed.encode()).hexdigest() != source_hash:
                 state, message = "superseded", "Source changed during analysis; newer data was preserved."
             else:

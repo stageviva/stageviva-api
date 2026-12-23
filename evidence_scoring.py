@@ -75,6 +75,8 @@ FACTS_SCHEMA = obj({
     })},
 })
 FACTS_FIELDS = {FACTS_FIELD: FACTS_SCHEMA}
+ARTIST_FACTS_SCHEMA = obj({k: v for k, v in FACTS_SCHEMA["properties"].items()
+                          if k in {"engine_version", "events", "abilities", "no_professional_experience", "no_experience_evidence"}})
 EXTRACTION_INSTRUCTIONS = """
 Use the nine canonical style families: classical_ballet, contemporary, jazz,
 commercial, urban_dance, ballroom_latin, tap, acting, singing. Preserve specific
@@ -152,6 +154,14 @@ leave unknown if unclear. Extract explicit experience wording and its evidence.
 For CVs leave requirements empty, company/role/experience_wording unknown. For
 opportunities leave events empty and no_professional_experience null. Never infer
 gender, nationality, work rights or ability from a name, photo or age.
+
+EVIDENCE REFERENCES: when the source provides [svref:...:0001] identifiers,
+return those exact identifiers in evidence arrays, not rewritten quotations.
+Each identifier selects one literal source fragment. Cite up to three fragments
+for a credit's provider, programme, role and dates; do not concatenate or rewrite
+them. Keep EVERY professional programme and material professional contract even
+when its style is unknown. Group repeated roles in one contract/style rather than
+duplicating the same employment. Never cite a reference from another document.
 """
 
 
@@ -173,7 +183,10 @@ def quotes(values, source=None):
 def grounded_facts(raw, source):
     """Reject invented quotations before facts enter private storage."""
     raw = raw if isinstance(raw, dict) else {}
+    from source_references import resolve
+    raw = resolve(raw, source)
     result = copy.deepcopy(raw)
+    rejected = []
     for collection in ("events", "requirements", "abilities", "conditions"):
         result[collection] = []
         for item in raw.get(collection, [])[:60] if isinstance(raw.get(collection), list) else []:
@@ -182,6 +195,9 @@ def grounded_facts(raw, source):
             evidence = quotes(item.get("evidence"), source)
             if evidence:
                 result[collection].append({**item, **({"style": scoring_style(item.get("style"))} if collection in {"events", "requirements"} else {}), "evidence": evidence})
+            else:
+                rejected.append({"collection": collection, "id": item.get("id", item.get("style", item.get("name", "unknown"))), "reason": "No literal source fragment matched", "references": item.get("evidence", [])})
+    result["grounding_report"] = {"accepted_events": len(result["events"]), "rejected": rejected[:60]}
     for key in ("role_evidence", "experience_evidence", "no_experience_evidence"):
         result[key] = quotes(raw.get(key), source)
     for condition in result.get("conditions", []):
@@ -219,7 +235,8 @@ def grounded_facts(raw, source):
 
 
 def take_facts(document, source):
-    result = copy.deepcopy(document)
+    from source_references import resolve
+    result = resolve(document, source)
     result.pop("numeric_style_assessment", None)
     if FACTS_FIELD in result:
         result[FACTS_FIELD] = grounded_facts(result[FACTS_FIELD], source)
