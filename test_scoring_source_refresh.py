@@ -85,6 +85,13 @@ class RefreshApiTest(unittest.TestCase):
         store.close()
         path = api.UPLOADS_DIR / self.user_id / "cv.txt"
         path.parent.mkdir(parents=True, exist_ok=True); path.write_text("Fictional source CV with vocational training", encoding="utf-8")
+        source_endpoint = f"/admin/style-assessments/artist/{self.user_id}/source"
+        self.assertEqual(self.client.get(source_endpoint, headers=self.headers).status_code, 403)
+        with patch.dict(api.os.environ, {"STAGEVIVA_ADMIN_EMAILS": "synthetic-cv@example.com"}), patch("scoring_backfill.extract_facts") as ai:
+            inspected = self.client.get(source_endpoint, headers=self.headers)
+            self.assertEqual(inspected.status_code, 200, inspected.text)
+            self.assertEqual(inspected.json(), {"source_kind": "original_cv", "text": path.read_text(encoding="utf-8")})
+            ai.assert_not_called()
         endpoint = f"/admin/style-assessments/artist/{self.user_id}/refresh-source"
         self.assertEqual(self.client.post(endpoint, headers=self.headers).status_code, 403)
         with patch.dict(api.os.environ, {"STAGEVIVA_ADMIN_EMAILS": "synthetic-cv@example.com"}):

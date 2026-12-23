@@ -2594,6 +2594,13 @@ def admin_refresh_artist_scoring_evidence(entity_id: str, owner: OwnerUser, stor
     return {**storage.get_evidence_assessment("artist", entity_id, document), "refresh_status": "queued"}
 
 
+@app.get("/admin/style-assessments/artist/{entity_id}/source")
+def admin_artist_scoring_source(entity_id: str, owner: OwnerUser, storage: Storage) -> dict:
+    document = _numeric_assessment_document("artist", entity_id, storage)
+    source, source_kind = scoring_backfill.source_for(storage, "artist", entity_id, document, _latest_cv_path)
+    return {"source_kind": source_kind, "text": source}
+
+
 @app.post("/admin/style-assessments/opportunity/{entity_id}/refresh-source")
 def admin_refresh_saved_scoring_evidence(entity_id: str, owner: OwnerUser, storage: Storage) -> dict:
     from evidence_scoring import facts_from_saved_opportunity_evidence
