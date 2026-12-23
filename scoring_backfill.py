@@ -17,6 +17,14 @@ OPERATION = "scoring_backfill"
 DAILY_LIMIT = 100
 
 
+def pause_for_calibration(store):
+    """One-time hold while the founder validates the new live test cases."""
+    if not store.connection.execute("SELECT 1 FROM app_settings WHERE key='scoring-calibration-hold-v1'").fetchone():
+        store.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('scoring-backfill-paused','true')")
+        store.connection.execute("INSERT INTO app_settings(key,value) VALUES ('scoring-calibration-hold-v1','applied')")
+        store.connection.commit()
+
+
 def setup(store):
     store.connection.execute("""CREATE TABLE IF NOT EXISTS scoring_backfill_jobs (
         kind TEXT NOT NULL, entity_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
@@ -73,7 +81,8 @@ def status(store):
         LEFT JOIN artists a ON a.id=u.artist_id
         LEFT JOIN opportunities o ON j.kind='opportunity' AND o.id=j.entity_id
         ORDER BY j.updated_at DESC LIMIT 100""")]
-    return {"counts": counts, "total": sum(counts.values()), "jobs": jobs}
+    paused = bool(store.connection.execute("SELECT 1 FROM app_settings WHERE key='scoring-backfill-paused' AND value='true'").fetchone())
+    return {"counts": counts, "total": sum(counts.values()), "jobs": jobs, "paused": paused}
 
 
 def source_for(store, kind, entity_id, document, cv_path):
@@ -151,6 +160,8 @@ def process_next(database_path, cv_path, *, extractor=None):
     token = uuid.uuid4().hex
     try:
         db = store.connection
+        if db.execute("SELECT 1 FROM app_settings WHERE key='scoring-backfill-paused' AND value='true'").fetchone():
+            return False
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
         db.execute("UPDATE scoring_backfill_jobs SET status='queued',token=NULL WHERE status='running' AND lease_until<?", (now,))

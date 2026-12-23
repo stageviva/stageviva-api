@@ -177,7 +177,11 @@ def _canonical_url(opportunity: dict[str, Any], fallback: str) -> str:
         fallback,
     ):
         if value.startswith(("https://", "http://")) and not _generic_application_url(value):
-            return value.rstrip("/").lower()
+            from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+            parsed = urlsplit(value.rstrip("/").lower())
+            query = [(key, val) for key, val in parse_qsl(parsed.query, keep_blank_values=True)
+                     if not key.startswith("utm_") and key not in {"fbclid", "gclid", "igsh", "mc_cid", "mc_eid"}]
+            return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(sorted(query)), ""))
     return ""
 
 
@@ -837,6 +841,14 @@ class StageVivaStorage:
         return next((item for item in self.list_all_opportunities()
                      if item["visible"] and item["id"] != exclude_id and _same_live_opportunity(item, candidate)), None)
 
+    def deleted_duplicate_of(self, candidate: dict[str, Any]) -> dict[str, Any] | None:
+        """The bin also suppresses identified reposts under another source URL."""
+        for row in self.connection.execute("SELECT id,title,listing_url,source_name,opportunity_json FROM opportunities WHERE COALESCE(json_extract(opportunity_json,'$.stageviva_admin.deleted'),0)=1"):
+            item = {**dict(row), "opportunity": json.loads(row["opportunity_json"])}
+            if _same_live_opportunity(item, candidate):
+                return item
+        return None
+
     def update_opportunity_title(self, opportunity_id: str, title: str) -> bool:
         row = self.connection.execute(
             "SELECT opportunity_json FROM opportunities WHERE id = ?", (opportunity_id,),
@@ -844,6 +856,7 @@ class StageVivaStorage:
         if not row:
             return False
         opportunity = json.loads(row["opportunity_json"])
+        before = copy.deepcopy(opportunity)
         identity = opportunity.setdefault("identity", {})
         title_field = identity.get("title")
         if isinstance(title_field, dict):
@@ -853,6 +866,7 @@ class StageVivaStorage:
         self.connection.execute("""
             UPDATE opportunities SET title = ?, opportunity_json = ?, updated_at = ? WHERE id = ?
         """, (title, json.dumps(opportunity, ensure_ascii=False), _utc_now(), opportunity_id))
+        self._carry_editorial_scoring(opportunity_id, before, opportunity)
         self.connection.commit()
         return True
 
@@ -863,14 +877,35 @@ class StageVivaStorage:
         ).fetchone()
         if not row:
             return None
-        opportunity = merge_opportunity_updates(json.loads(row["opportunity_json"]), updates)
+        before = json.loads(row["opportunity_json"])
+        opportunity = merge_opportunity_updates(before, updates)
         title = updates.get("title") or _document_text(opportunity, "identity", "title") or "Untitled opportunity"
         cursor = self.connection.execute("""
             UPDATE opportunities SET title = ?, opportunity_json = ?, updated_at = ? WHERE id = ?
             AND COALESCE(json_extract(opportunity_json, '$.stageviva_admin.deleted'),0)=0
         """, (title, json.dumps(opportunity, ensure_ascii=False), _utc_now(), opportunity_id))
+        if cursor.rowcount:
+            self._carry_editorial_scoring(opportunity_id, before, opportunity)
         self.connection.commit()
         return opportunity if cursor.rowcount else None
+
+    def _carry_editorial_scoring(self, entity_id: str, before: dict, after: dict) -> None:
+        """Renaming a listing cannot invalidate unchanged source requirements."""
+        left, right = copy.deepcopy(before), copy.deepcopy(after)
+        for document in (left, right):
+            document.get("identity", {}).pop("title", None)
+        if document_signature(left) != document_signature(right):
+            return
+        record = self.connection.execute("SELECT source_signature,overrides_json FROM evidence_assessments WHERE kind='opportunity' AND entity_id=?", (entity_id,)).fetchone()
+        if not record or record["source_signature"] != document_signature(before):
+            return
+        new_signature = document_signature(after)
+        overrides = json.loads(record["overrides_json"])
+        for value in overrides.values():
+            if value.get("source_signature") == record["source_signature"]:
+                value["source_signature"] = new_signature
+        self.connection.execute("UPDATE evidence_assessments SET source_signature=?,overrides_json=? WHERE kind='opportunity' AND entity_id=?",
+                                (new_signature, json.dumps(overrides), entity_id))
 
     def list_all_opportunities(self) -> list[dict[str, Any]]:
         rows = self.connection.execute("""
@@ -1459,6 +1494,7 @@ class StageVivaStorage:
     def list_opportunity_dnas(self, limit: int | None = None) -> list[tuple[str, dict[str, Any]]]:
         query = (
             "SELECT id, opportunity_json FROM opportunities WHERE visible = 1 "
+            "AND COALESCE(hidden_reason,'')='' AND COALESCE(json_extract(opportunity_json,'$.stageviva_admin.deleted'),0)=0 "
             "ORDER BY updated_at DESC"
         )
         parameters: tuple[int, ...] = ()
@@ -1477,6 +1513,8 @@ class StageVivaStorage:
             FROM match_results
             JOIN opportunities ON opportunities.id = match_results.opportunity_id
             WHERE match_results.artist_id = ? AND opportunities.visible = 1
+              AND COALESCE(opportunities.hidden_reason,'')=''
+              AND COALESCE(json_extract(opportunities.opportunity_json,'$.stageviva_admin.deleted'),0)=0
         """, (artist_id,)).fetchall()
         return [(
             row["opportunity_id"],
@@ -1491,7 +1529,10 @@ class StageVivaStorage:
             FROM users
             JOIN match_results ON match_results.artist_id = users.artist_id
             JOIN opportunities ON opportunities.id = match_results.opportunity_id
-            WHERE users.id = ? AND opportunities.visible = 1 ORDER BY match_results.updated_at DESC
+            WHERE users.id = ? AND opportunities.visible = 1
+              AND COALESCE(opportunities.hidden_reason,'')=''
+              AND COALESCE(json_extract(opportunities.opportunity_json,'$.stageviva_admin.deleted'),0)=0
+            ORDER BY match_results.updated_at DESC
         """, (user_id,)).fetchall()
         matches = [{
             "opportunity_id": row["opportunity_id"], "title": row["title"],
@@ -1780,6 +1821,11 @@ class StageVivaStorage:
         # preventing two different posts from colliding after lowercasing.
         from urllib.parse import urlsplit
         existing = self.opportunity_by_listing_url(item.listing_url)
+        if existing is None:
+            removed = self.deleted_duplicate_of({"title": item.title, "listing_url": item.listing_url, "source_name": item.source_name, "opportunity": opportunity})
+            if removed:
+                self.connection.commit()
+                return removed["id"]
         instagram = (urlsplit(item.listing_url).hostname or "").lower() in {"instagram.com", "www.instagram.com", "m.instagram.com"}
         identity = item.listing_url.rstrip("/") if instagram else item.listing_url.rstrip("/").lower()
         opportunity_id = existing["id"] if existing else _stable_id("opportunity", identity)

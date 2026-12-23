@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from opportunity_policy import has_verified_official_application_url, is_stageviva_eligible, is_non_performer_opportunity
+from opportunity_policy import has_verified_official_application_url, is_stageviva_eligible, is_non_performer_opportunity, is_school_or_training_opportunity
 
 
 def opportunity(*, opportunity_type: str, description: str = "", contract: str = "") -> dict:
@@ -19,6 +19,19 @@ def opportunity(*, opportunity_type: str, description: str = "", contract: str =
 
 
 class OpportunityPolicyTest(unittest.TestCase):
+    def test_structured_academy_advert_cannot_bypass_policy_with_generic_contract_label(self):
+        item = opportunity(opportunity_type="Contract", description="Apply for our academy summer stage and training course.", contract="Contract")
+        item["identity"]["title"] = {"value": "Princess Grace Academy - Stage audition ete"}
+        item["stageviva_review"] = {"decision": "VALID_DANCER_OPPORTUNITY"}
+        self.assertTrue(is_school_or_training_opportunity(item))
+        self.assertFalse(is_stageviva_eligible(item))
+
+    def test_real_paid_company_internship_is_not_treated_as_tuition(self):
+        item = opportunity(opportunity_type="Internship", description="An internship for students enrolled in school.", contract="One season")
+        item["identity"]["title"] = {"value": "Company interns"}
+        item["contract_and_compensation"]["compensation"] = {"value": "Monthly compensation of €375"}
+        item["stageviva_review"] = {"decision": "VALID_DANCER_OPPORTUNITY"}
+        self.assertFalse(is_school_or_training_opportunity(item))
     def test_excludes_management_teaching_and_backstage_job_titles(self) -> None:
         for title in (
             "DANCE MANAGER - OPERA BALLET VLAANDEREN", "THE ROYAL BALLET - REHEARSAL DIRECTOR",

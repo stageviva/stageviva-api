@@ -127,7 +127,7 @@ class ScoringCalculationTest(unittest.TestCase):
 
     def test_explicit_three_plus_years_overrides_company_member_default(self):
         f = audition(); f.update(experience_wording="3+ years", experience_evidence=["A minimum of 3+ years of professional experience is required"])
-        self.assertEqual(assess_opportunity(f, INSTITUTIONS)["experience"], {"score": 70, "basis": "stated"})
+        self.assertEqual(assess_opportunity(f, INSTITUTIONS)["experience"], {"score": 70, "basis": "stated", "required_years": 3})
 
     def test_unknown_required_styles_produce_no_match_number(self):
         result = compare_assessments(assess_artist(facts([event()]), INSTITUTIONS, TODAY), {"styles": []})

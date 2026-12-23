@@ -95,6 +95,20 @@ class BackfillTest(unittest.TestCase):
             self.assertFalse(self.run_job())
         self.assertEqual(backfill.status(self.store)["counts"], {"queued": 1})
 
+    def test_owner_pause_survives_restart_and_leaves_existing_work_queued(self):
+        backfill.enqueue_all(self.store)
+        self.store.connection.execute("INSERT INTO app_settings(key,value) VALUES ('scoring-backfill-paused','true')"); self.store.connection.commit()
+        self.assertTrue(backfill.status(self.store)["paused"])
+        self.assertFalse(self.run_job())
+        self.assertEqual(backfill.status(self.store)["counts"], {"queued": 1})
+
+    def test_calibration_hold_does_not_override_a_later_owner_resume(self):
+        backfill.pause_for_calibration(self.store)
+        self.assertTrue(backfill.status(self.store)["paused"])
+        self.store.connection.execute("UPDATE app_settings SET value='false' WHERE key='scoring-backfill-paused'"); self.store.connection.commit()
+        backfill.pause_for_calibration(self.store)
+        self.assertFalse(backfill.status(self.store)["paused"])
+
     def test_owner_numeric_override_survives_private_reanalysis(self):
         document = backfill.document_for(self.store, "artist", self.uid)
         self.store.correct_evidence_assessment("artist", self.uid, [{"style": "classical_ballet", "score": 77,

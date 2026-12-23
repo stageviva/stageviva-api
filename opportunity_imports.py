@@ -551,7 +551,13 @@ class ImportQueue:
                                 opportunity_id=existing["id"], matching_status="pending" if ours and existing["visible"] else "",
                                 message="Published. Preparing matches." if ours and existing["visible"] else "The saved record was preserved. Open it to review any manual changes.")
                     return
-            duplicate = self.storage.duplicate_of({"id": existing["id"] if existing else job_id, "listing_url": url, "title": title, "source_name": "StageViva import", "opportunity": opportunity}, exclude_id=existing["id"] if existing else None)
+            candidate = {"id": existing["id"] if existing else job_id, "listing_url": url, "title": title, "source_name": "StageViva import", "opportunity": opportunity}
+            removed = self.storage.deleted_duplicate_of(candidate)
+            if removed:
+                self.db.rollback()
+                self.update(job_id, status="removed", opportunity_id=removed["id"], matching_status="", message="This announcement is already in the bin. Restore the original listing if you want to publish it.")
+                return
+            duplicate = self.storage.duplicate_of(candidate, exclude_id=existing["id"] if existing else None)
             if duplicate:
                 reason = "duplicate"
                 review["duplicate_of"] = duplicate["id"]

@@ -52,10 +52,9 @@ def has_verified_official_application_url(opportunity: dict[str, Any], listing_u
 
 def is_school_or_training_opportunity(opportunity: dict[str, Any]) -> bool:
     """Identify education adverts while preserving real company trainee roles."""
-    if "stageviva_review" in opportunity:
-        return False  # Structured publication reasons are evaluated separately.
     text = " ".join((
         _value(opportunity, "identity", "title"),
+        _value(opportunity, "identity", "organisation"),
         _value(opportunity, "identity", "opportunity_type"),
         _value(opportunity, "identity", "description"),
         _value(opportunity, "contract_and_compensation", "contract_type"),
@@ -66,8 +65,8 @@ def is_school_or_training_opportunity(opportunity: dict[str, Any]) -> bool:
     # into paid/professional work. General schools and classes never belong in
     # the performer opportunity feed.
     paid_work_markers = (
-        "paid employment", "employment", "employment contract", "contract",
-        "company position", "company dancer", "company artist", "vacancy", "job",
+        "paid employment", "employment", "employment contract",
+        "company position", "company dancer", "company artist", "vacancy",
         "engagement", "professional contract", "touring contract", "cruise contract",
         "paid casting", "paid role",
     )
@@ -92,8 +91,12 @@ def is_school_or_training_opportunity(opportunity: dict[str, Any]) -> bool:
         "conservatory", "masterclass", "workshop", "open class",
     )
     is_training = any(marker in text for marker in education_markers)
-    professional_pathway_markers = (*paid_work_markers, *qualifying_transition_markers)
-    return is_training and not any(marker in text for marker in professional_pathway_markers)
+    professional_pathway_markers = (*paid_work_markers, *qualifying_transition_markers, *agency_markers)
+    compensation = _value(opportunity, "contract_and_compensation", "compensation").lower()
+    paid_transition = bool(re.search(r"(?:[€£$]\s*\d|\d\s*(?:eur|gbp|usd))", compensation)
+                           and not re.search(r"tuition|course fee|registration fee|payable by", compensation)
+                           and re.search(r"intern(?:ship)?|apprentice|trainee", text))
+    return is_training and not paid_transition and not any(marker in text for marker in professional_pathway_markers)
 
 
 _NON_PERFORMER_ROLE = re.compile(

@@ -662,6 +662,7 @@ async def lifespan(_: FastAPI):
         pending_users = list(dict.fromkeys(pending_users))
         artists_to_refresh = storage.list_registered_artists() if seeded else []
         storage.seed_institution_research()
+        scoring_backfill.pause_for_calibration(storage)
     finally:
         storage.close()
     for user_id in pending_users:
@@ -2295,6 +2296,8 @@ def _validate_admin_opportunity(
     if is_school_or_training_opportunity(opportunity):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="School, course and general training adverts cannot be published in StageViva.")
+    if storage.deleted_duplicate_of({**item, "opportunity": opportunity}):
+        raise HTTPException(status_code=409, detail="This announcement is in the bin. Restore the original listing before publishing it again.")
     duplicate = storage.duplicate_of({**item, "opportunity": opportunity}, exclude_id=exclude_id)
     if duplicate:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
@@ -2569,6 +2572,19 @@ def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storag
     return storage.get_evidence_assessment(kind, entity_id, document)
 
 
+@app.post("/admin/style-assessments/opportunity/{entity_id}/refresh-source")
+def admin_refresh_saved_scoring_evidence(entity_id: str, owner: OwnerUser, storage: Storage) -> dict:
+    from evidence_scoring import facts_from_saved_opportunity_evidence
+    document = _numeric_assessment_document("opportunity", entity_id, storage)
+    try:
+        facts = facts_from_saved_opportunity_evidence(document)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    storage.save_scoring_facts("opportunity", entity_id, facts, document)
+    storage.connection.commit()
+    return storage.get_evidence_assessment("opportunity", entity_id, document)
+
+
 @app.put("/admin/style-assessments/{kind}/{entity_id}")
 def admin_correct_numeric_assessment(kind: str, entity_id: str, payload: NumericStyleUpdate, admin: OwnerUser, storage: Storage) -> dict:
     document = _numeric_assessment_document(kind, entity_id, storage)
@@ -2634,6 +2650,15 @@ def admin_scoring_backfill_status(owner: OwnerUser, storage: Storage) -> dict:
 @app.post("/admin/scoring-backfill")
 def admin_start_scoring_backfill(owner: OwnerUser, storage: Storage) -> dict:
     return scoring_backfill.enqueue_all(storage)
+
+
+@app.post("/admin/scoring-backfill/{action}")
+def admin_control_scoring_backfill(action: str, owner: OwnerUser, storage: Storage) -> dict:
+    if action not in {"pause", "resume"}:
+        raise HTTPException(status_code=404, detail="Unknown scoring action.")
+    storage.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('scoring-backfill-paused',?)", ("true" if action == "pause" else "false",))
+    storage.connection.commit()
+    return scoring_backfill.status(storage)
 
 
 @app.put("/admin/scoring-institutions")

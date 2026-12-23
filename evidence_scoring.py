@@ -224,6 +224,51 @@ def experience_points(years):
     return 100
 
 
+def stated_experience_years(evidence):
+    """Read durations from experience clauses, never a company's age/contract."""
+    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+             "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+             "tre": 3, "trois": 3, "tres": 3, "drei": 3}
+    number = r"(?:\d+(?:[.,]\d+)?|" + "|".join(words) + r")"
+    duration = rf"(?P<number>{number})\s*\+?\s*[-–]?\s*(?:years?|yrs?|anni|anno|años?|ans?|jahren?)\b"
+    context = r"(?:experience|esperienza|experiencia|expérience|berufserfahrung)"
+    # Allow short grammatical qualifiers only: a nearby contract duration must
+    # not become an experience minimum.
+    qualifiers = r"(?:(?:of|di|de|d|at|least|almeno|minimum|minimo|mínimo|au|moins|al|menos|mindestens|professional|professionale|profesional|professionnelle|performing|stage|work|company|relevant)\b[\s'’:-]*){0,7}"
+    values = set()
+    for quote in quotes(evidence):
+        text = norm(quote)
+        for pattern in (duration + r"[\s'’:-]*" + qualifiers + context,
+                        context + r"[\s'’:-]*" + qualifiers + duration):
+            for match in re.finditer(pattern, text, re.I):
+                value = match.group("number")
+                values.add(float(words[value]) if value in words else float(value.replace(",", ".")))
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def stated_style_points(wording, evidence, style):
+    """Use original-language level wording with a style-local quotation."""
+    aliases = {"classical_ballet": r"(?:classical(?: ballet)?|ballet|danza classica)",
+               "contemporary": r"(?:contemporary|danza contemporanea)"}
+    terms = {**CONFIG["wording_requirements"], "high-level": 70,
+             "eccellente": 80, "altamente qualificato": 80}
+    supported = []
+    for quote in quotes(evidence):
+        text = norm(quote)
+        for term, points in terms.items():
+            if not re.search(r"\b" + re.escape(term) + r"\b", text):
+                continue
+            if norm(wording) not in UNKNOWN and norm(wording) in text and re.search(r"\b" + re.escape(term) + r"\b", norm(wording)):
+                supported.append(points)
+            elif style in aliases:
+                # Word order in these sources: excellent classical technique,
+                # eccellente tecnica di danza classica, highly qualified in...
+                pattern = r"\b" + re.escape(term) + r"\b(?:[\s-]+\w+){0,4}[\s-]+" + aliases[style] + r"\b"
+                if re.search(pattern, text):
+                    supported.append(points)
+    return max(supported) if supported else None
+
+
 def legacy_facts(document, kind):
     """Conservative bridge: never turn old model level labels into numbers."""
     if kind == "artist":
@@ -244,6 +289,40 @@ def legacy_facts(document, kind):
     company = identity.get("organisation", {})
     return {"events": [], "requirements": requirements, "company": company.get("value", "unknown") if isinstance(company, dict) else company,
             "role": "unknown", "provenance": "legacy_requirements_only"}
+
+
+def facts_from_saved_opportunity_evidence(document):
+    """Rebuild private requirements from current fields and literal saved quotes.
+
+    No model call, no guessed rank, no use of historical low/high estimates.
+    Unsupported manual edits stay unknown instead of reviving old facts.
+    """
+    source = "\n".join(s.get("text", "") for s in document.get("stageviva_review", {}).get("sources", [])
+                       if isinstance(s, dict) and isinstance(s.get("text"), str))
+    if not source.strip():
+        raise ValueError("No saved announcement text is available for this opportunity.")
+    result = legacy_facts(document, "opportunity")
+    for requirement in result["requirements"]:
+        requirement["evidence"] = quotes(requirement["evidence"], source)
+    result["requirements"] = [r for r in result["requirements"] if r["evidence"]]
+    experience = document.get("requirements", {}).get("experience", {})
+    candidates = [experience.get("required_level", {}), *experience.get("criteria", [])]
+    evidence = list(dict.fromkeys(q for field in candidates if isinstance(field, dict)
+                                 for q in quotes(field.get("evidence"), source)))
+    # Check the displayed duration agrees with its source. A manual change from
+    # three to five years must never silently retain the old three-year value.
+    source_years = stated_experience_years(evidence)
+    displayed = " ".join(str(f.get("value") or "") for f in candidates if isinstance(f, dict))
+    displayed_years = stated_experience_years([displayed])
+    if source_years is not None and displayed_years is not None and source_years != displayed_years:
+        evidence = []
+    result.update(experience_wording=evidence[0] if evidence else "unknown", experience_evidence=evidence,
+                  provenance="source_checked", source_kind="saved_field_evidence")
+    if norm(result.get("company")) not in norm(source):
+        result["company"] = "unknown"
+    if not result["requirements"]:
+        raise ValueError("The current styles do not have quotations in the saved announcement.")
+    return result
 
 
 def assess_artist(facts, institutions, today):
@@ -310,8 +389,7 @@ def assess_opportunity(facts, institutions):
         tier = institution_tier(facts.get("company"), style, institutions)
         wording = norm(requirement.get("level_wording"))
         # Exact source terms only; role adjustment applies to company baseline only.
-        stated = next((points for word, points in reversed(list(CONFIG["wording_requirements"].items()))
-                       if re.search(r"\b" + re.escape(word) + r"\b", wording) and any(word in norm(q) for q in requirement["evidence"])), None)
+        stated = stated_style_points(wording, requirement["evidence"], style)
         matches = [i for i in institutions if name_key(facts.get("company")) in
                    {name_key(i["name"]), *(name_key(a) for a in i.get("aliases", []))}]
         meta = matches[0].get("style_metadata", {}).get(style, {}) if len(matches) == 1 else {}
@@ -322,21 +400,21 @@ def assess_opportunity(facts, institutions):
         rows.append({"style": style, "score": score, "confidence": "limited" if tier == "Unreviewed" or stated is None or institution_evidence_limited(facts.get("company"), style, institutions) else "moderate",
                      "importance": requirement.get("importance", "unknown"), "evidence": requirement["evidence"],
                      "reason": f"{facts.get('company', 'Unknown company')}: {tier} tier for this style. " + (f"Source wording mapped to {stated}." if stated is not None else f"Company baseline {baseline}; role {role} adjustment {CONFIG['role_adjustment'].get(role, 0)}."),
-                     "basis": "stated_wording" if stated is not None else "estimated",
+                     "basis": "stated_wording" if stated is not None else "company_baseline" if numerical_baseline else "fallback" if tier == "Unreviewed" else "estimated",
                      "breakdown": {"company_tier": tier, "company_baseline": baseline, "baseline_source": "company_score" if numerical_baseline else "tier_fallback", "role": role, "level_wording": requirement.get("level_wording", "unknown")}})
     # Equal weight until an explicit, reviewed weighting rule is agreed.
     for row in rows:
         row["weight"] = 1 / len(rows)
     exp = CONFIG["experience_requirements"].get(role)
     wording = str(facts.get("experience_wording", ""))
-    years = re.search(r"\b(\d+(?:\.\d+)?)\s*\+?\s*[-–]?\s*(?:years?|yrs?)\b", wording, re.I)
+    years = stated_experience_years(facts.get("experience_evidence", []))
     no_experience_required = bool(re.search(r"\bno (?:professional )?experience (?:is )?(?:required|necessary)|\bexperience (?:is )?not required\b", wording, re.I))
     experience_supported = quotes(facts.get("experience_evidence")) and any(norm(wording) in norm(q) for q in facts["experience_evidence"])
     if no_experience_required and experience_supported:
         exp = 0
-    elif years and experience_supported:
-        exp = experience_points(float(years.group(1)))
-    return {"styles": rows, "experience": {"score": exp, "basis": "stated" if experience_supported and (years or no_experience_required) else "estimated"}, "questions": [] if rows else [{"id": "required_styles", "question": "The source needs explicit performing styles before this audition can be assessed.", "evidence": []}]}
+    elif years is not None:
+        exp = experience_points(years)
+    return {"styles": rows, "experience": {"score": exp, "basis": "stated" if years is not None or experience_supported and no_experience_required else "estimated", "required_years": years}, "questions": [] if rows else [{"id": "required_styles", "question": "The source needs explicit performing styles before this audition can be assessed.", "evidence": []}]}
 
 
 def fit(have, need):
