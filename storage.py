@@ -2074,6 +2074,18 @@ class StageVivaStorage:
         signature = document_signature(document)
         outdated = bool(record and record["source_signature"] != signature)
         facts = json.loads(record["facts_json"]) if record and not outdated else legacy_facts(document, kind)
+        from career_fact_normalisation import normalise as normalise_career_facts
+        repaired = normalise_career_facts(facts)
+        if record and not outdated and repaired != facts:
+            # Repair deterministic interpretation of already verified evidence;
+            # no new AI call, public edit or owner-score override is involved.
+            changed = self.connection.execute("UPDATE evidence_assessments SET facts_json=? WHERE kind=? AND entity_id=? AND source_signature=? AND facts_json=?",
+                (json.dumps(repaired, ensure_ascii=False), kind, entity_id, signature, record["facts_json"])).rowcount
+            if changed:
+                for name, style in research_pairs(repaired):
+                    self.enqueue_institution_research(name, style, require_company_score=kind == "opportunity", require_context=True, priority=2)
+            self.connection.commit()
+        facts = repaired
         if kind == "artist" and record and not outdated:
             # Adding a self-reported style never invalidates unrelated CV evidence.
             current = {style_key(r.get("discipline")) for r in document.get("disciplines", []) if isinstance(r, dict)} - {"", "unknown"}

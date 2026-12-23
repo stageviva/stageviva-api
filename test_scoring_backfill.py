@@ -140,6 +140,23 @@ class BackfillTest(unittest.TestCase):
         self.assertFalse(self.run_job(extract))
         extract.assert_not_called()
 
+    def test_new_cv_gap_audit_uses_user_budget_and_runs_while_bulk_paused(self):
+        backfill.pause_for_calibration(self.store)
+        backfill.enqueue_source_repair(self.store, self.uid, priority=2)
+        with patch.object(backfill, "background_allowance_available", return_value=True) as allowance:
+            self.assertTrue(self.run_job())
+        self.assertEqual(allowance.call_args.args[1:3], ("artist_career_facts", 100))
+        self.assertEqual(allowance.call_args.kwargs["reserve_for_users"], 0)
+        self.assertTrue(backfill.status(self.store)["paused"])
+
+    def test_material_omissions_trigger_one_focused_audit_not_basic_profile_edits(self):
+        self.assertTrue(backfill.artist_audit_needed({"training": [{"institution": "Fictional College"}]}))
+        self.assertTrue(backfill.artist_audit_needed({"training": [{}], "private_scoring_facts": {"events": [event(kind="student")]}}))
+        self.assertTrue(backfill.artist_audit_needed({"career": {"professional_experience": [{"company": "Fictional"}]}}))
+        self.assertTrue(backfill.artist_audit_needed({"private_scoring_facts": {"events": [event(kind="professional", performing=None)]}}))
+        self.assertFalse(backfill.artist_audit_needed({"training": [{}], "career": {"professional_experience": [{}]},
+            "private_scoring_facts": {"events": [event(kind="vocational"), event(kind="professional", performing=True)]}}))
+
     def test_owner_numeric_override_survives_private_reanalysis(self):
         document = backfill.document_for(self.store, "artist", self.uid)
         self.store.correct_evidence_assessment("artist", self.uid, [{"style": "classical_ballet", "score": 77,
@@ -149,6 +166,19 @@ class BackfillTest(unittest.TestCase):
         self.run_job()
         result = self.store.get_evidence_assessment("artist", self.uid, document)
         self.assertEqual(result["styles"][0]["score"], 77)
+
+    def test_existing_quoted_qualification_is_repaired_and_research_queued_without_ai(self):
+        document = backfill.document_for(self.store, "artist", self.uid)
+        raw = facts([event(kind="listed", programme="Professional Dance Diploma", training_stage="unknown",
+            evidence=["Royal Ballet School | Professional Dance Diploma"])], engine_version="career-dna-v1")
+        self.store.save_scoring_facts("artist", self.uid, raw, document)
+        self.store.connection.commit()
+        assessment = self.store.get_evidence_assessment("artist", self.uid, document)
+        self.assertEqual(assessment["facts"]["events"][0]["kind"], "vocational")
+        self.assertEqual(assessment["facts"]["events"][0]["training_stage"], "unknown")
+        self.assertEqual(self.store.connection.execute("SELECT COUNT(*) FROM scoring_institution_research").fetchone()[0], 9)
+        again = self.store.get_evidence_assessment("artist", self.uid, document)
+        self.assertEqual(assessment["calculation_signature"], again["calculation_signature"])
 
     def test_account_deletion_removes_pending_jobs_and_cannot_recreate_profile(self):
         backfill.enqueue_all(self.store)

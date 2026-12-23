@@ -1660,14 +1660,13 @@ def _analyse_uploaded_cv_in_background(user_id: str, cv_path: str) -> None:
         if _available_headshot_path(user_id):
             _set_cv_headshot_available(user_id, artist_dna)
         _mark_headshot_checked(user_id)
-        fact_events = artist_dna.get(FACTS_FIELD, {}).get("events", [])
         storage.upsert_artist_for_user(user_id, artist_dna)
         storage.mark_cv_profile_ready(user_id)
         # A long public-profile response can omit private evidence rows. Audit
         # that gap separately without delaying or rewriting the public profile.
-        if artist_dna.get("training") and not any(e.get("kind") in {"vocational", "trainee", "short_course"} for e in fact_events):
+        if scoring_backfill.artist_audit_needed(artist_dna):
             try:
-                scoring_backfill.enqueue_source_repair(storage, user_id)
+                scoring_backfill.enqueue_source_repair(storage, user_id, priority=2)
             except Exception as error:
                 logger.warning("Private CV evidence audit deferred (%s)", type(error).__name__)
     except Exception as error:
@@ -1698,8 +1697,10 @@ def _finish_uploaded_cv_matches(user_id: str) -> None:
             return
         artist = storage.get_artist_for_user(user_id)
         if artist and storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone():
+            scoring_backfill.setup(storage)
+            pending_evidence = storage.connection.execute("SELECT 1 FROM scoring_backfill_jobs WHERE kind='artist' AND entity_id=? AND priority>0 AND status IN ('queued','running','paused')", (user_id,)).fetchone()
             assessment = storage.get_evidence_assessment("artist", user_id, artist["dna"])
-            if assessment.get("version") == "career-dna-v1" and assessment.get("research_state") == "researching":
+            if pending_evidence or (assessment.get("version") == "career-dna-v1" and assessment.get("research_state") == "researching"):
                 storage.defer_cv_matching(user_id, "institution_research")
                 return
         if not storage.claim_cv_matching(user_id):

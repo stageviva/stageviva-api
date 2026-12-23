@@ -40,18 +40,31 @@ def setup(store):
         store.connection.commit()
 
 
-def enqueue_source_repair(store, entity_id, kind="artist"):
+def enqueue_source_repair(store, entity_id, kind="artist", *, priority=1):
     setup(store)
     if kind not in {"artist", "opportunity"}:
         raise ValueError("Unknown evidence type.")
+    if priority not in {1, 2}:
+        raise ValueError("Unknown evidence priority.")
     document = document_for(store, kind, entity_id)
     if document is None:
         raise ValueError("A saved performer profile is required.")
     store.connection.execute("""INSERT INTO scoring_backfill_jobs(kind,entity_id,priority,updated_at)
-        VALUES (?,?,1,?) ON CONFLICT(kind,entity_id) DO UPDATE SET
-        priority=1,status=CASE WHEN status='running' THEN status ELSE 'queued' END,
-        not_before=0,message='Checking saved source evidence.',updated_at=excluded.updated_at""", (kind, entity_id, time.time()))
+        VALUES (?,?,?,?) ON CONFLICT(kind,entity_id) DO UPDATE SET
+        priority=MAX(priority,excluded.priority),status=CASE WHEN status='running' THEN status ELSE 'queued' END,
+        not_before=0,message='Checking saved source evidence.',updated_at=excluded.updated_at""", (kind, entity_id, priority, time.time()))
     store.connection.commit()
+
+
+def artist_audit_needed(document):
+    """Detect material omissions without inventing CV facts or scores."""
+    events = document.get("private_scoring_facts", {}).get("events", [])
+    training = {"vocational", "trainee", "short_course"}
+    professional = {"professional", "soloist", "principal"}
+    return bool((document.get("training") and not any(e.get("kind") in training for e in events))
+                or (document.get("career", {}).get("professional_experience")
+                    and not any(e.get("kind") in professional for e in events))
+                or any(e.get("kind") in professional and e.get("performing") is None for e in events))
 
 
 def document_for(store, kind, entity_id):
@@ -193,14 +206,14 @@ def process_next(database_path, cv_path, *, extractor=None):
         db.execute("UPDATE scoring_backfill_jobs SET status='queued',token=NULL WHERE status='running' AND lease_until<?", (now,))
         if db.execute("SELECT 1 FROM scoring_backfill_jobs WHERE status='running'").fetchone():
             db.rollback(); return False
-        row = db.execute("""SELECT * FROM scoring_backfill_jobs WHERE status IN ('queued','paused') AND not_before<=? AND (priority=1 OR ?=0)
+        row = db.execute("""SELECT * FROM scoring_backfill_jobs WHERE status IN ('queued','paused') AND not_before<=? AND (priority>0 OR ?=0)
             AND NOT (kind='artist' AND EXISTS (SELECT 1 FROM cv_analysis_jobs c WHERE c.user_id=entity_id AND c.status='processing'))
             ORDER BY priority DESC,CASE kind WHEN 'artist' THEN 0 ELSE 1 END,updated_at LIMIT 1""", (now, int(paused))).fetchone()
         if not row:
             db.rollback(); return False
-        priority = bool(row["priority"])
-        operation, operation_limit = ("cv_scoring_evidence_repair", 20) if priority else (OPERATION, DAILY_LIMIT)
-        if not background_allowance_available(MODEL, operation, operation_limit, reserve_for_users=30):
+        priority = row["priority"]
+        operation, operation_limit = ("artist_career_facts", 100) if priority == 2 else ("cv_scoring_evidence_repair", 20) if priority else (OPERATION, DAILY_LIMIT)
+        if not background_allowance_available(MODEL, operation, operation_limit, reserve_for_users=0 if priority == 2 else 30):
             db.rollback(); return False
         kind, entity_id = row["kind"], row["entity_id"]
         db.execute("UPDATE scoring_backfill_jobs SET status='running',token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE kind=? AND entity_id=?", (token, now+600, now, kind, entity_id))
