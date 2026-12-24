@@ -2062,7 +2062,8 @@ class StageVivaStorage:
                         if usable(candidate) and candidate.get("origin") == "ai":
                             previous = candidate
                             break
-                if not locked and usable(previous) and (not usable(rating) or type(previous.get("company_score")) is int and type(rating.get("company_score")) is not int):
+                less_corroborated = (previous or {}).get("tier") in {"A", "B"} and rating.get("tier") == "C" and str(rating.get("reason", "")).startswith("Verified provision; higher-tier corroboration remains incomplete.")
+                if not locked and usable(previous) and (not usable(rating) or less_corroborated or type(previous.get("company_score")) is int and type(rating.get("company_score")) is not int):
                     rating = {**previous, "last_refresh_uncertain_at": _utc_now()}
                     tiers[style] = previous["tier"]
                 if not locked:
@@ -2256,6 +2257,10 @@ class StageVivaStorage:
             return None
         from career_rollout import numeric_match
         result = numeric_match(artist["dna"], target["opportunity"], a, o, existing)
+        if result.get("career_match", {}).get("partial") and result.get("eligibility", {}).get("status") != "ineligible":
+            # Gradual migration must not turn a usable saved comparison into
+            # a blank percentage. A proven mandatory failure still overrides.
+            return None
         from match_engine import _apply_gender_requirement_guard
         result = _apply_gender_requirement_guard(artist["dna"], target["opportunity"], result)
         result = apply_us_applicant_guard(artist["dna"], target["opportunity"], result)
