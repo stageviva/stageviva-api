@@ -16,7 +16,7 @@ from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, rese
 from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
-VERSION = "institution-research-v7"
+VERSION = "institution-research-v8"
 MODEL = os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_MODEL", "gpt-5.4-mini")
 ACTOR = "institution-research"
 
@@ -295,18 +295,24 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
 
 def validate_ratings(name, styles, raw, fetched):
     from source_references import resolve
-    result = []
-    for style in styles:
-        candidates = [r for r in raw.get("ratings", []) if style_key(r.get("style")) == style]
-        row = candidates[0] if len(candidates) == 1 else {}
+    def verified(evidences):
         sources = []
-        for evidence in row.get("evidence", []):
+        for evidence in evidences:
             key, quote = url_key(evidence.get("url")), str(evidence.get("quote") or "").strip()
             page = fetched.get(key)
             if page:
                 quote = resolve({"evidence": [quote]}, page.get("reference_text", page["text"][:22000]))["evidence"][0]
             if page and 12 <= len(quote) <= 1200 and norm(quote) in norm(page["text"]):
                 sources.append({"url": page["url"], "quote": quote, "kind": evidence.get("kind")})
+        return sources
+    # Programme identity belongs to the actual retrieved programme page/report,
+    # not only the short subject quotation. Styles still require separate
+    # provision quotations; a model context assertion remains mandatory.
+    result = []
+    for style in styles:
+        candidates = [r for r in raw.get("ratings", []) if style_key(r.get("style")) == style]
+        row = candidates[0] if len(candidates) == 1 else {}
+        sources = verified(row.get("evidence", []))
         tier, confidence = row.get("tier", "Unreviewed"), row.get("confidence", "unknown")
         reason = str(row.get("reason") or "No conclusive style-specific evidence was found.")[:1800]
         supported = raw.get("identity") == "confirmed" and bool(sources) and confidence in {"high", "moderate", "limited"}
@@ -341,7 +347,7 @@ def validate_ratings(name, styles, raw, fetched):
             # A qualification can be written 'Level 6 ... validated by Trinity'
             # rather than the CV's 'Trinity Level 6 Diploma'. The same verified
             # source must explicitly contain every identifying term.
-            context_confirmed &= any(terms and terms <= set(re.findall(r"\w+", norm(" ".join(t["quote"] for t in sources if t["url"] == s["url"])))) for s in sources)
+            context_confirmed &= any(terms and terms <= set(re.findall(r"\w+", norm(" ".join(page["text"] for page in fetched.values() if page and page["url"] == s["url"])))) for s in sources)
         discipline_terms = {
             "classical_ballet": r"ballet|danza classica", "contemporary": r"contemporary|contempor[aá]ne[oa]|modern dance",
             "jazz": r"jazz", "commercial": r"commercial|comercial", "urban_dance": r"urban|hip[- ]hop|house dance|breaking|popping",

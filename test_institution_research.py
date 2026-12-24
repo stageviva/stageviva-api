@@ -143,6 +143,21 @@ class ResearchGroundingTest(unittest.TestCase):
         self.assertEqual(row["tier"], "C")
         self.assertIsNone(row["company_score"])
 
+    def test_programme_identity_is_shared_on_same_page_without_transferring_style_tiers(self):
+        identity = "Fictional School offers a Trinity Level 6 Diploma in classical ballet."
+        subject = "Contemporary dance is a substantial secondary subject in this programme."
+        raw = {"identity": "confirmed", "ratings": [
+            rating(context_confirmed=True, training_depth="specialist", evidence=[{"url": OFFICIAL, "quote": identity, "kind": "official"}]),
+            rating("contemporary", "C", context_confirmed=True, training_depth="substantial", evidence=[{"url": OFFICIAL, "quote": subject, "kind": "official"}])]}
+        pages = {OFFICIAL: {"url": OFFICIAL, "text": identity + " " + subject}}
+        result = research.validate_ratings("Fictional School [programme: Trinity Level 6 Diploma]", ["classical_ballet", "contemporary"], raw, pages)
+        self.assertTrue(result[1]["context_confirmed"])
+        self.assertEqual(result[1]["training_depth"], "substantial")
+        self.assertEqual(result[1]["tier"], "C")
+        raw["ratings"][1]["evidence"][0]["url"] = INDEPENDENT
+        pages[INDEPENDENT] = {"url": INDEPENDENT, "text": subject}
+        self.assertFalse(research.validate_ratings("Fictional School [programme: Trinity Level 6 Diploma]", ["contemporary"], raw, pages)[0]["context_confirmed"])
+
     def test_long_report_keeps_institution_passages_and_grounded_schema_uses_single_refs(self):
         text = "Introduction " * 2500 + "Fictional School offers a professional classical ballet programme." + " Appendix" * 4000
         excerpt = research.research_excerpt(text, "Fictional School [programme: Diploma]")
