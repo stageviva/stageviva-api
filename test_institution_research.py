@@ -129,6 +129,34 @@ class ResearchGroundingTest(unittest.TestCase):
                 citation["end_index"] -= 1
         self.assertEqual(research.cited_research_pages(response), {})
 
+    def test_hosted_research_keeps_supported_tier_but_labels_confidence_and_style_limits(self):
+        summary = "Fictional School's BFA Dance degree provides specialist classical ballet preparation for professional performance."
+        independent = "Independent reporting describes Fictional School's BFA Dance classical ballet programme as internationally leading professional training."
+        pages = research.cited_research_pages(cited_response([(OFFICIAL, summary), (INDEPENDENT, independent)]))
+        data = {"identity": "confirmed", "ratings": [rating(tier="A", context_confirmed=True, training_depth="specialist", primary_styles=["classical_ballet"],
+            evidence=[{"url": OFFICIAL, "quote": summary, "kind": "official"}, {"url": INDEPENDENT, "quote": independent, "kind": "independent"}])]}
+        row = research.validate_ratings("Fictional School [programme: BFA Dance]", ["classical_ballet"], data, pages)[0]
+        self.assertEqual(row["tier"], "A")
+        self.assertEqual(row["confidence"], "limited")
+        self.assertTrue(row["context_confirmed"])
+        self.assertEqual(row["verification"]["retrieved_pages"], 0)
+        self.assertFalse(research.validate_ratings("Fictional School [programme: MFA Dance]", ["classical_ballet"], data, pages)[0]["context_confirmed"])
+        data["ratings"][0]["style"] = "jazz"
+        jazz = research.validate_ratings("Fictional School [programme: BFA Dance]", ["jazz"], data, pages)[0]
+        self.assertEqual(jazz["training_depth"], "unknown")
+
+    def test_hosted_company_estimates_need_primary_and_separate_independent_evidence(self):
+        one = "Fictional Company's demanding professional classical ballet repertoire requires sustained company-member expertise."
+        two = "Independent reporting describes Fictional Company's advanced classical ballet practice and international repertoire."
+        pages = research.cited_research_pages(cited_response([(OFFICIAL, one), (INDEPENDENT, two)]))
+        data = {"identity": "confirmed", "ratings": [rating(tier="B", institution_kind="company", company_score=82, context_confirmed=True,
+            evidence=[{"url": OFFICIAL, "quote": one, "kind": "official"}, {"url": INDEPENDENT, "quote": two, "kind": "independent"}])]}
+        row = research.validate_ratings("Fictional Company", ["classical_ballet"], data, pages)[0]
+        self.assertEqual(row["company_score"], 82)
+        self.assertEqual(row["confidence"], "limited")
+        data["ratings"][0]["evidence"].pop()
+        self.assertIsNone(research.validate_ratings("Fictional Company", ["classical_ballet"], data, pages)[0]["company_score"])
+
     def test_auto_ratings_are_per_style_and_require_actual_verified_web_evidence(self):
         client = client_for([rating(), rating("contemporary", "A", evidence=[])])
         rows = research.research_institution("Fictional School", ["ballet", "contemporary"], client=client, fetcher=fetch)
@@ -438,6 +466,19 @@ class ResearchQueueTest(unittest.TestCase):
         self.assertEqual(item["tiers"]["classical_ballet"], "B")
         self.assertTrue(item["style_metadata"]["classical_ballet"]["context_confirmed"])
         self.assertFalse(self.store.enqueue_institution_research("Fictional School", "ballet", require_context=True))
+
+    def test_partial_hosted_refresh_does_not_replace_a_stronger_verified_report(self):
+        self.queue(); job = self.store.claim_institution_research()
+        known = {**self.result(tier="A"), "context_confirmed": True, "training_depth": "specialist", "institution_kind": "school", "version": research.VERSION}
+        self.store.finish_institution_research(job, [known])
+        self.store.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before='2000-01-01'")
+        self.store.connection.commit()
+        retried = self.store.claim_institution_research()
+        partial = {**known, "tier": "C", "confidence": "limited", "reason": "Provisional estimate from cited AI web research; direct source retrieval was unavailable. Verified provision; higher-tier corroboration remains incomplete."}
+        self.store.finish_institution_research(retried, [partial])
+        item = self.store.list_scoring_institutions()[0]
+        self.assertEqual(item["tiers"]["classical_ballet"], "A")
+        self.assertEqual(item["style_metadata"]["classical_ballet"]["confidence"], known["confidence"])
 
     def test_owner_edit_during_research_cannot_be_overwritten(self):
         self.queue(); job = self.store.claim_institution_research()

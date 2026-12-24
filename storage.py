@@ -2063,7 +2063,7 @@ class StageVivaStorage:
                         if usable(candidate) and candidate.get("origin") == "ai":
                             previous = candidate
                             break
-                less_corroborated = (previous or {}).get("tier") in {"A", "B"} and rating.get("tier") == "C" and str(rating.get("reason", "")).startswith("Verified provision; higher-tier corroboration remains incomplete.")
+                less_corroborated = (previous or {}).get("tier") in {"A", "B"} and rating.get("tier") == "C" and "Verified provision; higher-tier corroboration remains incomplete." in str(rating.get("reason", ""))
                 if not locked and usable(previous) and (not usable(rating) or less_corroborated or type(previous.get("company_score")) is int and type(rating.get("company_score")) is not int):
                     rating = {**previous, "last_refresh_uncertain_at": _utc_now()}
                     tiers[style] = previous["tier"]
