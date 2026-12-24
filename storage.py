@@ -1872,8 +1872,9 @@ class StageVivaStorage:
                 json_extract(metadata_json, '$.context_confirmed') AS context_confirmed,
                 json_extract(metadata_json, '$.training_depth') AS training_depth,
                 json_extract(metadata_json, '$.primary_styles') AS primary_styles,
+                json_extract(metadata_json, '$.verification.method') AS research_method,
                 json_extract(metadata_json, '$.locked') AS locked FROM scoring_institution_style_metadata"""):
-                metadata.setdefault(r["name_key"], {})[r["style"]] = {"origin": r["origin"], "confidence": r["confidence"], "locked": bool(r["locked"]), "company_score": r["company_score"], "context_confirmed": bool(r["context_confirmed"]), "training_depth": r["training_depth"], "primary_styles": json.loads(r["primary_styles"] or "[]")}
+                metadata.setdefault(r["name_key"], {})[r["style"]] = {"origin": r["origin"], "confidence": r["confidence"], "locked": bool(r["locked"]), "company_score": r["company_score"], "context_confirmed": bool(r["context_confirmed"]), "training_depth": r["training_depth"], "primary_styles": json.loads(r["primary_styles"] or "[]"), "verification": {"method": r["research_method"] or "not_recorded"}}
         return [{"name": r["name"], "aliases": json.loads(r["aliases_json"]),
                  "tiers": json.loads(r["tiers_json"]), "actor": r["actor"], "updated_at": r["updated_at"],
                  "style_metadata": metadata.get(r["name_key"], {})}

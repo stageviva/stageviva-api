@@ -286,3 +286,28 @@ Evidence extraction follow-up:
 - A CV in matching may await evidence research. Private repairs block only active
   CV extraction, with source/signature checks before saving, avoiding deadlock.
 - Public career matching and bulk migration remain paused pending real calibration.
+
+## Fuentes bloqueadas: investigación citada alternativa
+
+La investigación de instituciones conserva dos vías con procedencia distinta:
+lectura directa de páginas y un informe factual del buscador web alojado de IA.
+Si el servidor no puede leer las fuentes, una única búsqueda alternativa genera
+un informe con anotaciones de citas del proveedor. Solo se aceptan párrafos
+acotados atribuidos a una URL pública concreta por esas anotaciones; los enlaces
+escritos por el modelo sin anotación no cuentan. Una extracción separada utiliza
+referencias vinculadas a esos párrafos. Las páginas actuales legibles prevalecen
+sobre resúmenes indexados. Se conservan las restricciones de programa/campus,
+las disciplinas por separado y la corroboración primaria e independiente para
+las categorías superiores y niveles de compañías.
+
+Estos resultados se guardan como estimaciones provisionales de confianza limitada,
+con método `hosted_citations`, URL, resumen y referencia de respuesta del proveedor.
+Un resumen no se presenta entre comillas como si fuera una cita externa literal.
+La caché y las correcciones del propietario siguen aplicándose; una compañía
+pendiente no invalida una base educativa disponible. No se envían CVs ni datos
+personales al buscador: solo institución, contexto del programa y disciplinas.
+
+Cada investigación sigue limitada a tres operaciones de IA como máximo: búsqueda
+inicial, informe citado alternativo si hace falta y extracción final. Se mantienen
+los límites de 100 investigaciones y 500 operaciones diarias y la prioridad de las
+altas nuevas. Las pruebas no activan por sí mismas el matching numérico público.

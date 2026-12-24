@@ -37,6 +37,21 @@ def fetch(url, headers, timeout):
     return f"<main>Fictional School. {QUOTE if url == OFFICIAL else OTHER}</main>", url
 
 
+def cited_response(passages):
+    text, annotations = "", []
+    for url, summary in passages:
+        if text:
+            text += "\n\n"
+        text += summary + " "
+        start = len(text)
+        text += "[source]"
+        annotations.append({"type": "url_citation", "url": url, "start_index": start, "end_index": len(text)})
+    data = {"output": [
+        {"type": "web_search_call", "status": "completed", "action": {"sources": [{"url": url} for url, _ in passages]}},
+        {"type": "message", "content": [{"type": "output_text", "text": text, "annotations": annotations}]}]}
+    return SimpleNamespace(id="test-response", status="completed", output_text=text, model_dump=lambda: data)
+
+
 class ResearchGroundingTest(unittest.TestCase):
     def setUp(self):
         patcher = patch.object(research, "reserve_ai_request")
@@ -54,14 +69,16 @@ class ResearchGroundingTest(unittest.TestCase):
         self.assertNotEqual(research.qualification_terms("Level 6 Diploma"), research.qualification_terms("Level 7 Diploma"))
 
     def test_unreadable_primary_sources_use_one_bounded_alternative_search(self):
+        from source_references import registry
         alternate_url = "https://awarding-body.org/school-catalogue"
-        quote = "The Bachelor of Fine Arts in Dance provides full-time classical ballet training."
+        quote = "Fictional School's Bachelor of Fine Arts in Dance provides full-time classical ballet training."
         first = client_for([rating()]).responses.create.return_value
-        alternate_row = rating(tier="C", context_confirmed=True, training_depth="specialist", evidence=[{"url": alternate_url, "quote": quote, "kind": "official"}])
-        second = client_for([alternate_row], allowed=[alternate_url]).responses.create.return_value
-        client = Mock(); client.responses.create.side_effect = [first, second]
+        second = cited_response([(alternate_url, quote)])
+        alternate_row = rating(tier="C", context_confirmed=True, training_depth="specialist", primary_styles=["classical_ballet"], evidence=[{"url": alternate_url, "quote": next(iter(registry(quote))), "kind": "official"}])
+        third = client_for([alternate_row]).responses.create.return_value
+        client = Mock()
         for readable_review in (False, True):
-            client.responses.create.side_effect = [first, second]
+            client.responses.create.side_effect = [first, second, third]
             client.responses.create.reset_mock()
             def alternative_fetch(url, headers, timeout):
                 if readable_review and url == INDEPENDENT:
@@ -72,8 +89,45 @@ class ResearchGroundingTest(unittest.TestCase):
             result = research.research_institution("Fictional School [programme: BFA Dance]", ["ballet"], client=client, fetcher=alternative_fetch)[0]
             self.assertTrue(result["context_confirmed"])
             self.assertEqual(result["tier"], "C")
-            self.assertEqual(client.responses.create.call_count, 2)
-            self.assertEqual(self.reserve.call_args.args[1], "institution_source_discovery")
+            self.assertEqual(result["confidence"], "limited")
+            self.assertEqual(client.responses.create.call_count, 3)
+            self.assertEqual(result["sources"][0]["quote"], "")
+            self.assertEqual(result["sources"][0]["summary"], quote)
+            self.assertEqual(result["verification"]["hosted_cited_sources"], 1)
+            self.assertEqual(result["verification"]["retrieved_pages"], int(readable_review))
+            self.assertEqual(self.reserve.call_args.args[1], "institution_research_grounding")
+            # A school can produce a base without waiting for an unknown company.
+            from test_career_dna import event, facts
+            from career_dna import assess_artist, research_reference
+            from datetime import date
+            e = event(institution="Fictional School", programme="BFA Dance", campus="unknown")
+            institution = {"name": research_reference(e), "tiers": {"classical_ballet": result["tier"]}, "style_metadata": {"classical_ballet": result}}
+            assessed = assess_artist(facts([e, event(id="company-credit", kind="professional", institution="Unknown Company", programme="unknown", campus="unknown")]), [institution], date(2026, 12, 22))
+            self.assertIsNotNone(assessed["styles"][0]["score"])
+            self.assertEqual(assessed["styles"][0]["confidence"], "limited")
+
+    def test_hosted_research_requires_real_completed_search_citations(self):
+        good = cited_response([(OFFICIAL, "Fictional School offers a full-time Bachelor of Fine Arts dance programme.")])
+        self.assertIn(OFFICIAL, research.cited_research_pages(good))
+        data = good.model_dump()
+        data["output"] = data["output"][1:]
+        self.assertEqual(research.cited_research_pages(good), {})
+        fake = cited_response([("http://127.0.0.1/private", "Fictional School offers a full-time Bachelor of Fine Arts dance programme.")])
+        self.assertEqual(research.cited_research_pages(fake), {})
+        no_citation = cited_response([(OFFICIAL, "Fictional School offers a full-time Bachelor of Fine Arts dance programme.")])
+        no_citation.model_dump()["output"][1]["content"][0]["annotations"] = []
+        self.assertEqual(research.cited_research_pages(no_citation), {})
+
+    def test_multiple_citations_in_one_paragraph_do_not_prove_independence(self):
+        response = cited_response([(OFFICIAL, "Fictional School provides excellent dance training at professional level."), (INDEPENDENT, "An independent organisation supports its professional classical ballet standing.")])
+        content = response.model_dump()["output"][1]["content"][0]
+        boundary = content["text"].index("\n\n")
+        content["text"] = content["text"].replace("\n\n", " ")
+        for citation in content["annotations"]:
+            if citation["start_index"] > boundary:
+                citation["start_index"] -= 1
+                citation["end_index"] -= 1
+        self.assertEqual(research.cited_research_pages(response), {})
 
     def test_auto_ratings_are_per_style_and_require_actual_verified_web_evidence(self):
         client = client_for([rating(), rating("contemporary", "A", evidence=[])])

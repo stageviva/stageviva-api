@@ -257,7 +257,7 @@ def assess_artist(facts, institutions, today):
                         position = 0
                     base = band[0] + (band[1]-band[0])*position
                     candidates.append(base)
-                    details.append({"basis": "training", "institution": ref, "range": list(band), "base": round(base, 2), "origin": e.get("style_origin")})
+                    details.append({"basis": "training", "institution": ref, "range": list(band), "base": round(base, 2), "origin": e.get("style_origin"), "research_method": meta.get("verification", {}).get("method", "direct_page")})
                     limited |= band == (40, 40) or meta.get("confidence") in {"unknown", "limited"}
                 elif ref:
                     pending.append({"name": ref, "style": style})
@@ -276,8 +276,8 @@ def assess_artist(facts, institutions, today):
                     if e.get("role_responsibility") == "background":
                         base = min(base, 40)
                     candidates.append(base)
-                    details.append({"basis": "professional", "institution": ref, "company_level": company, "base": round(base, 2)})
-                    limited |= period["incomplete"] or not period["has_period"]
+                    details.append({"basis": "professional", "institution": ref, "company_level": company, "base": round(base, 2), "research_method": meta.get("verification", {}).get("method", "direct_page")})
+                    limited |= period["incomplete"] or not period["has_period"] or meta.get("confidence") in {"limited", "unknown"}
                 elif ref:
                     pending.append({"name": ref, "style": style})
         time = professional_duration([e for e in own if e.get("role_responsibility") != "background"], today)
