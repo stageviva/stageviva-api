@@ -118,11 +118,33 @@ class ResearchGroundingTest(unittest.TestCase):
         wrong = research.validate_ratings("Fictional School [programme: Trinity Level 7 Diploma]", ["classical_ballet"], raw, pages)
         self.assertFalse(wrong[0]["context_confirmed"])
 
+    def test_long_report_keeps_institution_passages_and_grounded_schema_uses_single_refs(self):
+        text = "Introduction " * 2500 + "Fictional School offers a professional classical ballet programme." + " Appendix" * 4000
+        excerpt = research.research_excerpt(text, "Fictional School [programme: Diploma]")
+        self.assertIn("Fictional School offers", excerpt)
+        self.assertLessEqual(len(excerpt), 22000)
+        spec = research.schema(["classical_ballet"], ["svref:123456789a:0001"])
+        evidence = spec["properties"]["ratings"]["items"]["properties"]["evidence"]["items"]
+        self.assertEqual(evidence["properties"]["quote"]["enum"], ["svref:123456789a:0001"])
+
+    def test_challenge_page_is_replaced_by_another_search_cited_page(self):
+        alternative = "https://fictional-school.org/course"
+        initial = rating(evidence=[{"url": OFFICIAL, "quote": QUOTE, "kind": "official"}, {"url": INDEPENDENT, "quote": OTHER, "kind": "independent"}])
+        client = client_for([initial], allowed=[OFFICIAL, INDEPENDENT, alternative])
+        fetcher = Mock(side_effect=lambda url, *args, **kwargs: ("<main>Please wait while your request is being verified...</main>" if url == OFFICIAL else "<main>Fictional School. " + (QUOTE if url == alternative else OTHER) + "</main>", url))
+        result = research.research_institution("Fictional School", ["ballet"], client=client, fetcher=fetcher)
+        self.assertIn(alternative, [call.args[0] for call in fetcher.call_args_list])
+        self.assertNotIn(OFFICIAL, [s["url"] for s in result[0]["sources"]])
+        pages = json.loads(client.responses.create.call_args.kwargs["input"])["retrieved_pages"]
+        self.assertEqual({p["url"] for p in pages}, {INDEPENDENT, alternative})
+
     def test_pdf_research_retains_dns_pinning_tls_and_document_bounds(self):
         import socket
         import pymupdf
         from public_source import fetch_public_html
         with pymupdf.open() as document:
+            for _ in range(10):
+                document.new_page().insert_text((50, 50), "Introduction to the sector report.")
             document.new_page().insert_text((50, 50), "Independent inspection confirms a professional ballet curriculum.")
             pdf = document.tobytes()
         response = Mock(status=200, headers={"Content-Type": "application/pdf"})

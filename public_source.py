@@ -88,7 +88,7 @@ def fetch_public_html(url: str, headers: dict[str, str], timeout: int = 20, *, a
                 try:
                     with pymupdf.open(stream=content, filetype="pdf") as document:
                         pieces, length = [], 0
-                        for page in list(range(min(8, len(document)))):
+                        for page in range(min(40, len(document))):
                             text = document[page].get_text()[:90_000-length]
                             pieces.append(text)
                             length += len(text)
