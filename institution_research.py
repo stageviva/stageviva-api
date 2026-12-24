@@ -16,7 +16,7 @@ from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, rese
 from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
-VERSION = "institution-research-v10"
+VERSION = "institution-research-v11"
 MODEL = os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_MODEL", "gpt-5.4-mini")
 ACTOR = "institution-research"
 
@@ -295,12 +295,14 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
     # One bounded alternative search when the searched primary host cannot be
     # read. Do not retry failed URLs, bypass challenges or trust search snippets.
     # This consumes the normal global AI allowance, not a second investigation.
-    if allowed and fetched and not any(fetched.values()) and raw.get("identity") == "confirmed":
+    primary_failed = any(page is None and source_domain(url) in official_domains for url, page in fetched.items())
+    programme_verified = any(row["context_confirmed"] for row in validate_ratings(name, styles, raw, fetched))
+    if allowed and fetched and raw.get("identity") == "confirmed" and (not any(fetched.values()) or primary_failed and not programme_verified):
         reserve_ai_request(MODEL, "institution_source_discovery", operation_limit=research_limits()["daily_limit"])
         alternative = active_client.responses.create(
             model=MODEL, tools=[{"type": "web_search"}], tool_choice="required", max_tool_calls=2,
             include=["web_search_call.action.sources"], reasoning={"effort": "low"}, max_output_tokens=8500,
-            instructions=INSTRUCTIONS + "\nPRIMARY PAGES UNREADABLE: Find alternative accessible academic catalogues, awarding-body or accreditation reports, or independently documented curriculum. Search different domains from failed_hosts. Verify the exact institution and programme, not an alumnus or similarly named campus. Do not bypass access controls or invent evidence. Return actual search source URLs; final validation will require reading their contents.",
+            instructions=INSTRUCTIONS + "\nPRIMARY PAGES UNREADABLE: Find alternative accessible academic catalogues, awarding-body or accreditation reports, or independently documented curriculum. Search different domains from failed_hosts, including admissions viewbooks published by the school on external document platforms. Attribute a source to its actual publisher, not merely its hosting platform. Verify the exact institution and programme, not an alumnus or similarly named campus. Do not bypass access controls or invent evidence. Return actual search source URLs; final validation will require reading their contents.",
             input=json.dumps({"institution": name, "styles": styles, "failed_hosts": sorted(searched_hosts)}, ensure_ascii=False),
             text={"format": {"type": "json_schema", "name": "alternative_institution_sources", "strict": True, "schema": schema(styles)}})
         if alternative.status == "completed":
@@ -310,6 +312,7 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
             preferred_alternatives = list(dict.fromkeys(url_key(e.get("url")) for row in alternative_raw.get("ratings", []) for e in row.get("evidence", [])))
             started = time.monotonic()
             attempts = 0
+            previous_readable = sum(bool(page) for page in fetched.values())
             for key in preferred_alternatives + sorted(alternative_urls):
                 if not key or key in fetched or (key not in alternative_urls and (urlsplit(key).hostname or "").lower().removeprefix("www.") not in searched_hosts):
                     continue
@@ -324,7 +327,7 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
                         fetched[key] = {"text": text, "reference_text": research_excerpt(text, name), "url": destination}
                 except PublicSourceError:
                     pass
-            if any(fetched.values()):
+            if sum(bool(page) for page in fetched.values()) > previous_readable:
                 raw = alternative_raw
     result = validate_ratings(name, styles, raw, fetched)
     # Hosted search may return an indexed snippet that differs from the current

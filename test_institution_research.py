@@ -60,15 +60,20 @@ class ResearchGroundingTest(unittest.TestCase):
         alternate_row = rating(tier="C", context_confirmed=True, training_depth="specialist", evidence=[{"url": alternate_url, "quote": quote, "kind": "official"}])
         second = client_for([alternate_row], allowed=[alternate_url]).responses.create.return_value
         client = Mock(); client.responses.create.side_effect = [first, second]
-        def alternative_fetch(url, headers, timeout):
-            if url != alternate_url:
-                raise research.PublicSourceError("Primary website unavailable")
-            return "<main>Fictional School. " + quote + "</main>", url
-        result = research.research_institution("Fictional School [programme: BFA Dance]", ["ballet"], client=client, fetcher=alternative_fetch)[0]
-        self.assertTrue(result["context_confirmed"])
-        self.assertEqual(result["tier"], "C")
-        self.assertEqual(client.responses.create.call_count, 2)
-        self.assertEqual(self.reserve.call_args.args[1], "institution_source_discovery")
+        for readable_review in (False, True):
+            client.responses.create.side_effect = [first, second]
+            client.responses.create.reset_mock()
+            def alternative_fetch(url, headers, timeout):
+                if readable_review and url == INDEPENDENT:
+                    return "<main>" + OTHER + "</main>", url
+                if url != alternate_url:
+                    raise research.PublicSourceError("Primary website unavailable")
+                return "<main>Fictional School. " + quote + "</main>", url
+            result = research.research_institution("Fictional School [programme: BFA Dance]", ["ballet"], client=client, fetcher=alternative_fetch)[0]
+            self.assertTrue(result["context_confirmed"])
+            self.assertEqual(result["tier"], "C")
+            self.assertEqual(client.responses.create.call_count, 2)
+            self.assertEqual(self.reserve.call_args.args[1], "institution_source_discovery")
 
     def test_auto_ratings_are_per_style_and_require_actual_verified_web_evidence(self):
         client = client_for([rating(), rating("contemporary", "A", evidence=[])])
