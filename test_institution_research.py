@@ -42,6 +42,34 @@ class ResearchGroundingTest(unittest.TestCase):
         patcher = patch.object(research, "reserve_ai_request")
         self.reserve = patcher.start(); self.addCleanup(patcher.stop)
 
+    def test_equivalent_degree_wording_preserves_programme_and_campus_boundaries(self):
+        quote = "The Bachelor of Fine Arts in Dance offers full-time classical ballet training."
+        row = rating(tier="C", context_confirmed=True, training_depth="specialist", evidence=[{"url": OFFICIAL, "quote": quote, "kind": "official"}])
+        raw = {"identity": "confirmed", "ratings": [row]}
+        pages = {OFFICIAL: {"url": OFFICIAL, "text": quote}}
+        for programme, expected in (("Bachelor of Fine Arts (BFA) in Dance", True), ("B.F.A. Dance", True), ("BA Dance", False), ("MFA Dance", False)):
+            result = research.validate_ratings("School [programme: " + programme + "]", ["classical_ballet"], raw, pages)[0]
+            self.assertEqual(result["context_confirmed"], expected, programme)
+        self.assertFalse(research.validate_ratings("School [programme: BFA Dance; campus: London]", ["classical_ballet"], raw, pages)[0]["context_confirmed"])
+        self.assertNotEqual(research.qualification_terms("Level 6 Diploma"), research.qualification_terms("Level 7 Diploma"))
+
+    def test_unreadable_primary_sources_use_one_bounded_alternative_search(self):
+        alternate_url = "https://awarding-body.org/school-catalogue"
+        quote = "The Bachelor of Fine Arts in Dance provides full-time classical ballet training."
+        first = client_for([rating()]).responses.create.return_value
+        alternate_row = rating(tier="C", context_confirmed=True, training_depth="specialist", evidence=[{"url": alternate_url, "quote": quote, "kind": "official"}])
+        second = client_for([alternate_row], allowed=[alternate_url]).responses.create.return_value
+        client = Mock(); client.responses.create.side_effect = [first, second]
+        def alternative_fetch(url, headers, timeout):
+            if url != alternate_url:
+                raise research.PublicSourceError("Primary website unavailable")
+            return "<main>Fictional School. " + quote + "</main>", url
+        result = research.research_institution("Fictional School [programme: BFA Dance]", ["ballet"], client=client, fetcher=alternative_fetch)[0]
+        self.assertTrue(result["context_confirmed"])
+        self.assertEqual(result["tier"], "C")
+        self.assertEqual(client.responses.create.call_count, 2)
+        self.assertEqual(self.reserve.call_args.args[1], "institution_source_discovery")
+
     def test_auto_ratings_are_per_style_and_require_actual_verified_web_evidence(self):
         client = client_for([rating(), rating("contemporary", "A", evidence=[])])
         rows = research.research_institution("Fictional School", ["ballet", "contemporary"], client=client, fetcher=fetch)

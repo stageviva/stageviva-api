@@ -16,7 +16,7 @@ from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, rese
 from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
-VERSION = "institution-research-v9"
+VERSION = "institution-research-v10"
 MODEL = os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_MODEL", "gpt-5.4-mini")
 ACTOR = "institution-research"
 
@@ -238,6 +238,19 @@ not an official ranking or proof of any individual performer's ability.
 """
 
 
+def qualification_terms(text):
+    """Equivalent academic spellings; never merge different degrees or campuses."""
+    text = norm(text)
+    for abbreviation, full in (("bfa", "bachelor of fine arts"), ("mfa", "master of fine arts"),
+                               ("ba", "bachelor of arts"), ("ma", "master of arts"),
+                               ("bsc", "bachelor of science"), ("msc", "master of science")):
+        text = re.sub(r"\b" + full + r"\b", abbreviation, text)
+        text = re.sub(r"\b" + r"\.?\s*".join(abbreviation) + r"\.?\b", abbreviation, text)
+    text = re.sub(r"\b(honours|honors|hons)\b", "honours", text)
+    text = re.sub(r"\blevel\s*(\d+)\b", r"level \1", text)
+    return set(re.findall(r"\w+", text)) - {"in", "the", "of", "and", "for", "at"}
+
+
 def research_institution(name, styles, *, client=None, fetcher=fetch_research_page):
     styles = list(dict.fromkeys(style_key(s) for s in styles))[:9]
     if not styles or not name_key(name):
@@ -279,6 +292,40 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
                 fetched[key] = {"text": text, "reference_text": research_excerpt(text, name), "url": destination}
         except PublicSourceError:
             pass
+    # One bounded alternative search when the searched primary host cannot be
+    # read. Do not retry failed URLs, bypass challenges or trust search snippets.
+    # This consumes the normal global AI allowance, not a second investigation.
+    if allowed and fetched and not any(fetched.values()) and raw.get("identity") == "confirmed":
+        reserve_ai_request(MODEL, "institution_source_discovery", operation_limit=research_limits()["daily_limit"])
+        alternative = active_client.responses.create(
+            model=MODEL, tools=[{"type": "web_search"}], tool_choice="required", max_tool_calls=2,
+            include=["web_search_call.action.sources"], reasoning={"effort": "low"}, max_output_tokens=8500,
+            instructions=INSTRUCTIONS + "\nPRIMARY PAGES UNREADABLE: Find alternative accessible academic catalogues, awarding-body or accreditation reports, or independently documented curriculum. Search different domains from failed_hosts. Verify the exact institution and programme, not an alumnus or similarly named campus. Do not bypass access controls or invent evidence. Return actual search source URLs; final validation will require reading their contents.",
+            input=json.dumps({"institution": name, "styles": styles, "failed_hosts": sorted(searched_hosts)}, ensure_ascii=False),
+            text={"format": {"type": "json_schema", "name": "alternative_institution_sources", "strict": True, "schema": schema(styles)}})
+        if alternative.status == "completed":
+            alternative_raw = json.loads(alternative.output_text)
+            alternative_urls = source_urls(alternative)
+            searched_hosts.update((urlsplit(url).hostname or "").lower().removeprefix("www.") for url in alternative_urls)
+            preferred_alternatives = list(dict.fromkeys(url_key(e.get("url")) for row in alternative_raw.get("ratings", []) for e in row.get("evidence", [])))
+            started = time.monotonic()
+            attempts = 0
+            for key in preferred_alternatives + sorted(alternative_urls):
+                if not key or key in fetched or (key not in alternative_urls and (urlsplit(key).hostname or "").lower().removeprefix("www.") not in searched_hosts):
+                    continue
+                if attempts >= 8 or sum(bool(p) for p in fetched.values()) >= 4 or time.monotonic() - started > 25:
+                    break
+                attempts += 1
+                fetched[key] = None
+                try:
+                    html, destination = fetcher(key, {"User-Agent": "StageViva/1.0 institution research"}, timeout=7)
+                    text = visible_text(html)
+                    if not unusable_page(text):
+                        fetched[key] = {"text": text, "reference_text": research_excerpt(text, name), "url": destination}
+                except PublicSourceError:
+                    pass
+            if any(fetched.values()):
+                raw = alternative_raw
     result = validate_ratings(name, styles, raw, fetched)
     # Hosted search may return an indexed snippet that differs from the current
     # page. Ground a single follow-up in the text actually retrieved, not fuzzy
@@ -362,11 +409,11 @@ def validate_ratings(name, styles, raw, fetched):
         # A model boolean alone cannot validate a specific programme/production.
         qualifiers = re.findall(r"(?:programme|campus|production):\s*([^;\]]+)", name)
         for qualifier in qualifiers:
-            terms = set(re.findall(r"\w+", norm(qualifier))) - {"in", "the", "of", "and", "for", "at"}
+            terms = qualification_terms(qualifier)
             # A qualification can be written 'Level 6 ... validated by Trinity'
             # rather than the CV's 'Trinity Level 6 Diploma'. The same verified
             # source must explicitly contain every identifying term.
-            context_confirmed &= any(terms and terms <= set(re.findall(r"\w+", norm(" ".join(page["text"] for page in fetched.values() if page and page["url"] == s["url"])))) for s in sources)
+            context_confirmed &= any(terms and terms <= qualification_terms(" ".join(page["text"] for page in fetched.values() if page and page["url"] == s["url"])) for s in sources)
         discipline_terms = {
             "classical_ballet": r"ballet|danza classica", "contemporary": r"contemporary|contempor[aá]ne[oa]|modern dance",
             "jazz": r"jazz", "commercial": r"commercial|comercial", "urban_dance": r"urban|hip[- ]hop|house dance|breaking|popping",
