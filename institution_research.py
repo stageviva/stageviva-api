@@ -100,7 +100,8 @@ def research_pairs(facts):
                 continue
             # One batched school search discovers the curriculum, including styles
             # absent from the CV. Cache context includes programme/campus.
-            styles = STYLES if event.get("kind") in {"vocational", "trainee"} else [discipline(event.get("style"))]
+            from profile_fact_rules import role_styles
+            styles = STYLES if event.get("kind") in {"vocational", "trainee"} else role_styles(event) if event.get("kind") in {"professional", "soloist", "principal"} else [discipline(event.get("style"))]
             pairs.extend((reference, s) for s in styles if s)
         pairs.extend((facts.get("company", ""), discipline(r.get("style"))) for r in facts.get("requirements", []))
         return list(dict.fromkeys((n, s) for n, s in pairs if norm(n) not in {"", "unknown", "not specified"} and s))
@@ -114,10 +115,11 @@ def research_pairs(facts):
 
 def requires_company_score(facts, name, style):
     from career_dna import research_reference, discipline
+    from profile_fact_rules import role_styles
     if norm(facts.get("company")) not in {"", "unknown", "not specified"} and name_key(facts["company"]) == name_key(name):
         return True
     return any(e.get("kind") in {"professional", "soloist", "principal"} and e.get("performing") is True
-               and name_key(research_reference(e)) == name_key(name) and discipline(e.get("style")) == discipline(style)
+               and name_key(research_reference(e)) == name_key(name) and discipline(style) in role_styles(e)
                for e in facts.get("events", []))
 
 

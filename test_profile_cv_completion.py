@@ -75,6 +75,10 @@ class ProfileCompletionTest(unittest.TestCase):
         self.assertFalse(any(q['id'].endswith(':style') for q in profile_fact_questions(f)))
         from profile_fact_rules import role_styles
         self.assertNotIn('singing',role_styles(event(kind='professional',style='unknown',evidence=['Dancer for singer Alex'])))
+        from institution_research import research_pairs, requires_company_score
+        ref=research_reference(f['events'][0])
+        self.assertIn((ref,'singing'),research_pairs(f))
+        self.assertTrue(requires_company_score(f,ref,'singing'))
 
     def test_declined_style_answer_stays_unknown_and_cannot_combine_with_styles(self):
         f=facts([event(kind='professional',style='unknown')]); q=profile_fact_questions(f)[0]
