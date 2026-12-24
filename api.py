@@ -2699,7 +2699,7 @@ def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storag
         # Owner inspection can pick up repaired source verification and new
         # company cache identities without paying to re-extract the CV/listing.
         for name, style in institution_research.research_pairs(result.get("facts", {})):
-            storage.enqueue_institution_research(name, style, require_context=True, require_company_score=kind == "opportunity", priority=2)
+            storage.enqueue_institution_research(name, style, require_context=True, require_company_score=institution_research.requires_company_score(result.get("facts", {}), name, style), priority=2)
         storage.connection.commit()
     scoring_backfill.setup(storage)
     row = storage.connection.execute("SELECT status FROM scoring_backfill_jobs WHERE kind=? AND entity_id=? AND priority=1", (kind, entity_id)).fetchone()

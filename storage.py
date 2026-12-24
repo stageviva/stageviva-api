@@ -24,7 +24,7 @@ from style_assessment import FIELD as NUMERIC_STYLE_FIELD, VERSION as NUMERIC_ST
 from evidence_scoring import (FACTS_FIELD, VERSION as EVIDENCE_VERSION, CONFIG as SCORING_CONFIG, document_signature,
                               legacy_facts, assess_artist, assess_opportunity, name_key, style_key, scoring_style,
                               institution_tier as institution_tier_for_storage)
-from institution_research import ACTOR as RESEARCH_ACTOR, VERSION as RESEARCH_VERSION, research_pairs
+from institution_research import ACTOR as RESEARCH_ACTOR, VERSION as RESEARCH_VERSION, research_pairs, requires_company_score
 
 
 def norm_institution_unknown(value):
@@ -1935,7 +1935,7 @@ class StageVivaStorage:
             facts_json=excluded.facts_json, source_signature=excluded.source_signature""",
             (kind, entity_id, json.dumps(facts, ensure_ascii=False), document_signature(document)))
         for name, style in research_pairs(facts):
-            self.enqueue_institution_research(name, style, require_company_score=kind == "opportunity", require_context=facts.get("engine_version") == "career-dna-v1", priority=research_priority)
+            self.enqueue_institution_research(name, style, require_company_score=requires_company_score(facts, name, style), require_context=facts.get("engine_version") == "career-dna-v1", priority=research_priority)
 
     def enqueue_institution_research(self, name: str, style: str, *, require_company_score: bool = False, require_context: bool = False, priority: int = 1) -> bool:
         key, style = name_key(name), scoring_style(style)
@@ -2110,7 +2110,7 @@ class StageVivaStorage:
                 (json.dumps(repaired, ensure_ascii=False), kind, entity_id, signature, record["facts_json"])).rowcount
             if changed:
                 for name, style in research_pairs(repaired):
-                    self.enqueue_institution_research(name, style, require_company_score=kind == "opportunity", require_context=True, priority=2)
+                    self.enqueue_institution_research(name, style, require_company_score=requires_company_score(repaired, name, style), require_context=True, priority=2)
             self.connection.commit()
         facts = repaired
         if kind == "artist" and record and not outdated:

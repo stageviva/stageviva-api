@@ -158,6 +158,25 @@ class ResearchGroundingTest(unittest.TestCase):
         pages[INDEPENDENT] = {"url": INDEPENDENT, "text": subject}
         self.assertFalse(research.validate_ratings("Fictional School [programme: Trinity Level 6 Diploma]", ["contemporary"], raw, pages)[0]["context_confirmed"])
 
+    def test_professional_cv_credits_need_company_numbers_but_college_does_not(self):
+        from test_career_dna import event as career_event, facts as career_facts
+        data = career_facts([career_event(), career_event(kind="professional", institution="Fictional Company", programme="unknown", campus="unknown")])
+        self.assertTrue(research.requires_company_score(data, "Fictional Company", "classical_ballet"))
+        self.assertFalse(research.requires_company_score(data, "Fictional Institute", "classical_ballet"))
+        self.assertFalse(research.requires_company_score(data, "Fictional Company", "acting"))
+
+    def test_named_public_funder_report_and_independent_source_can_support_company_number(self):
+        primary = "https://arts.wales/review.pdf"
+        text = "Fictional School presents demanding professional classical ballet productions."
+        row = rating(institution_kind="company", company_score=77, context_confirmed=True,
+            evidence=[{"url": primary, "quote": text, "kind": "independent"}, {"url": INDEPENDENT, "quote": OTHER, "kind": "independent"}])
+        data = {"identity": "confirmed", "canonical_name": "Fictional School", "ratings": [row]}
+        result = research.validate_ratings("Fictional School", ["classical_ballet"], data, {primary: {"url": primary, "text": text}, INDEPENDENT: {"url": INDEPENDENT, "text": OTHER}})[0]
+        self.assertEqual(result["company_score"], 77)
+        self.assertTrue(result["context_confirmed"])
+        data["canonical_name"] = "Different Company"
+        self.assertIsNone(research.validate_ratings("Different Company", ["classical_ballet"], data, {primary: {"url": primary, "text": text}, INDEPENDENT: {"url": INDEPENDENT, "text": OTHER}})[0]["company_score"])
+
     def test_long_report_keeps_institution_passages_and_grounded_schema_uses_single_refs(self):
         text = "Introduction " * 2500 + "Fictional School offers a professional classical ballet programme." + " Appendix" * 4000
         excerpt = research.research_excerpt(text, "Fictional School [programme: Diploma]")

@@ -16,7 +16,7 @@ from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, rese
 from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
-VERSION = "institution-research-v8"
+VERSION = "institution-research-v9"
 MODEL = os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_MODEL", "gpt-5.4-mini")
 ACTOR = "institution-research"
 
@@ -109,6 +109,15 @@ def research_pairs(facts):
     return list(dict.fromkeys((str(name).strip()[:160], style) for name, style in pairs
                              if norm(name) not in {"", "unknown", "not specified", "n/a", "none"}
                              and style not in {"", "unknown"}))
+
+
+def requires_company_score(facts, name, style):
+    from career_dna import research_reference, discipline
+    if norm(facts.get("company")) not in {"", "unknown", "not specified"} and name_key(facts["company"]) == name_key(name):
+        return True
+    return any(e.get("kind") in {"professional", "soloist", "principal"} and e.get("performing") is True
+               and name_key(research_reference(e)) == name_key(name) and discipline(e.get("style")) == discipline(style)
+               for e in facts.get("events", []))
 
 
 def url_key(value):
@@ -211,7 +220,11 @@ location, social followers, name recognition, alumni fame or one competition alo
 must not determine the rating. A ballet reputation NEVER transfers to contemporary,
 jazz, acting or another discipline. A workshop is not a full-time programme.
 
-Use official curriculum/company pages and credible independent sources. A or B
+Use official curriculum/company pages and credible independent sources. If the
+institution website is inaccessible, seek its public funder's company report,
+awarding body's programme directory, or official presenting-venue production
+page as primary (kind=official) evidence, plus a separate independent source.
+Do not treat Wikipedia language editions as separate organisations. A or B
 needs official AND independent evidence from different organisations/domains;
 marketing claims alone never justify a high tier. Cite short EXACT quotations
 visible on the actual pages, not search snippets or paraphrases. Include complete
@@ -313,6 +326,12 @@ def validate_ratings(name, styles, raw, fetched):
         candidates = [r for r in raw.get("ratings", []) if style_key(r.get("style")) == style]
         row = candidates[0] if len(candidates) == 1 else {}
         sources = verified(row.get("evidence", []))
+        canonical = norm(raw.get("canonical_name") or name.split("[")[0])
+        for source in sources:
+            # A public funder's named company report is primary evidence of
+            # that company. A generic sector passage cannot fill this role.
+            if source_domain(source["url"]) in {"arts.wales", "artscouncil.org.uk"} and len(canonical) >= 6 and canonical in norm(source["quote"]):
+                source.update(kind="official", primary_basis="named_public_funder_report")
         tier, confidence = row.get("tier", "Unreviewed"), row.get("confidence", "unknown")
         reason = str(row.get("reason") or "No conclusive style-specific evidence was found.")[:1800]
         supported = raw.get("identity") == "confirmed" and bool(sources) and confidence in {"high", "moderate", "limited"}

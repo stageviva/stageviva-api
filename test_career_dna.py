@@ -68,7 +68,10 @@ class CareerRubricTest(unittest.TestCase):
             with self.subTest(profile=i, style=style):
                 result = assess_artist(fs, institutions, TODAY)
                 self.assertEqual(result, assess_artist(fs, institutions, TODAY))
-                self.assertEqual(len(result["styles"]), 1)
+                expected = {style, "jazz"} if style == "classical_ballet" and stage == "graduated" else {style}
+                self.assertEqual({row["style"] for row in result["styles"]}, expected)
+                if len(expected) == 2:
+                    self.assertEqual(result["styles"][1]["score"], 40)
                 self.assertTrue(1 <= result["styles"][0]["score"] <= 99)
                 self.assertEqual(result["styles"][0]["style"], style)
 
@@ -102,6 +105,14 @@ class CareerRubricTest(unittest.TestCase):
         rows = {r["style"]: r for r in assess_artist(facts([e]), [inst], TODAY)["styles"]}
         self.assertTrue(55 <= rows["contemporary"]["score"] <= 70)
         self.assertTrue(40 <= rows["jazz"]["score"] <= 55)
+        self.assertNotIn("acting", rows)
+
+    def test_verified_ballet_graduate_keeps_agreed_jazz_prior_when_subject_research_is_missing(self):
+        e = event()
+        rows = {r["style"]: r for r in assess_artist(facts([e]), [school(e)], TODAY)["styles"]}
+        self.assertEqual(rows["jazz"]["score"], 40)
+        self.assertEqual(rows["jazz"]["confidence"], "limited")
+        self.assertNotIn("singing", rows)
         self.assertNotIn("acting", rows)
 
     def test_small_ballet_school_can_have_stronger_jazz_than_famous_ballet_school(self):
