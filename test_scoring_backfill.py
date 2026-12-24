@@ -167,6 +167,17 @@ class BackfillTest(unittest.TestCase):
         result = self.store.get_evidence_assessment("artist", self.uid, document)
         self.assertEqual(result["styles"][0]["score"], 77)
 
+    def test_numeric_rollout_preserves_older_opportunity_matching_until_upgraded(self):
+        item = DiscoveredOpportunity(source_name="Fictional", source_url="https://example.test", category="dance", title="Ballet dancer", listing_url="https://example.test/audition")
+        document = {"identity": {"title": {"value": "Ballet dancer"}}}
+        oid = self.store.upsert_opportunity(item, document)
+        self.store.connection.execute("UPDATE opportunities SET visible=1 WHERE id=?", (oid,))
+        self.store.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('career-numeric-matching','true')")
+        self.store.connection.commit()
+        current = {"version": "career-dna-v1", "status": "current", "styles": [{"style": "classical_ballet", "score": 75}], "facts": {}}
+        with patch.object(self.store, "get_evidence_assessment", side_effect=[current, {"version": "legacy", "status": "current"}]):
+            self.assertIsNone(self.store.career_match(self.uid, oid, existing={"overall": {"match_score": 72}}))
+
     def test_existing_quoted_qualification_is_repaired_and_research_queued_without_ai(self):
         document = backfill.document_for(self.store, "artist", self.uid)
         raw = facts([event(kind="listed", programme="Professional Dance Diploma", training_stage="unknown",

@@ -2232,7 +2232,10 @@ class StageVivaStorage:
         if a.get("version") != "career-dna-v1" or a.get("status") != "current":
             return None
         if o.get("version") != "career-dna-v1" or o.get("status") != "current":
-            o = {"styles": [], "facts": {}}
+            # Existing listings keep the established comparison until their
+            # saved announcement has current career evidence. Do not replace
+            # every older match with an empty numeric assessment at rollout.
+            return None
         from career_rollout import numeric_match
         result = numeric_match(artist["dna"], target["opportunity"], a, o, existing)
         from match_engine import _apply_gender_requirement_guard
