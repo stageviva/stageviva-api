@@ -8,7 +8,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 from openai import OpenAI
 
@@ -16,7 +16,7 @@ from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, rese
 from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
-VERSION = "institution-research-v5"
+VERSION = "institution-research-v6"
 MODEL = os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_MODEL", "gpt-5.4-mini")
 ACTOR = "institution-research"
 
@@ -115,7 +115,9 @@ def url_key(value):
     if not isinstance(value, str) or not public_url(value):
         return ""
     u = urlsplit(value)
-    return urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path.rstrip("/") or "/", u.query, ""))
+    query = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True)
+             if not k.lower().startswith("utm_") and k.lower() not in {"fbclid", "gclid", "igshid"}]
+    return urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path.rstrip("/") or "/", urlencode(query), ""))
 
 
 def source_domain(value):
@@ -240,6 +242,7 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
         raise ValueError("Institution research did not finish.")
     raw = json.loads(response.output_text)
     allowed = source_urls(response)
+    searched_hosts = {(urlsplit(url).hostname or "").lower().removeprefix("www.") for url in allowed}
     fetched = {}
     started = time.monotonic()
     preferred = list(dict.fromkeys(url_key(e.get("url")) for row in raw.get("ratings", []) for e in row.get("evidence", [])))
@@ -248,7 +251,10 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
     # by the same hosted search, without another search call or bypassing it.
     alternatives = sorted(allowed - set(preferred), key=lambda url: (source_domain(url) not in official_domains, url))
     for key in preferred + alternatives:
-        if not key or key not in allowed or key in fetched:
+        # A searched organisation may cite a different language/course page
+        # on its own host. Fetch and verify that actual page rather than
+        # discarding it solely because search listed a different path.
+        if not key or (key not in allowed and (urlsplit(key).hostname or "").lower().removeprefix("www.") not in searched_hosts) or key in fetched:
             continue
         if len(fetched) >= 8 or sum(bool(p) for p in fetched.values()) >= 4 or time.monotonic() - started > 25:
             break
@@ -281,6 +287,8 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
         if checked.status == "completed":
             verified = validate_ratings(name, styles, json.loads(checked.output_text), fetched)
             result = [next((r for r in verified if r["style"] == prior["style"] and (r["tier"] != "Unreviewed" or (r["context_confirmed"] and r["training_depth"] != "unknown"))), prior) for prior in result]
+    for row in result:
+        row["verification"].update(attempted_sources=[{"url": key, "readable": bool(page)} for key, page in fetched.items()], searched_hosts=sorted(searched_hosts))
     return result
 
 

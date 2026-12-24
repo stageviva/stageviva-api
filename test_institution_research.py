@@ -87,6 +87,22 @@ class ResearchGroundingTest(unittest.TestCase):
         fake_fetch.assert_not_called()
         self.assertEqual(result[0]["tier"], "Unreviewed")
 
+    def test_tracking_links_and_real_pages_on_the_searched_organisation_are_verified(self):
+        self.assertEqual(research.url_key(OFFICIAL + "?utm_source=openai&lang=en"), OFFICIAL + "?lang=en")
+        actual = "https://fictional-school.org/diploma"
+        row = rating(tier="C", evidence=[{"url": actual + "?utm_source=openai", "quote": QUOTE, "kind": "official"}])
+        fetcher = Mock(return_value=("<main>Fictional School. " + QUOTE + "</main>", actual))
+        result = research.research_institution("Fictional School", ["ballet"], client=client_for([row], allowed=[OFFICIAL]), fetcher=fetcher)
+        self.assertEqual(result[0]["tier"], "C")
+        self.assertEqual(result[0]["sources"][0]["url"], actual)
+        self.assertEqual(fetcher.call_args_list[0].args[0], actual)
+
+    def test_a_model_supplied_host_outside_the_actual_search_is_not_fetched(self):
+        row = rating(tier="C", evidence=[{"url": "https://unsearched.example/school", "quote": QUOTE, "kind": "official"}])
+        fetcher = Mock(side_effect=research.PublicSourceError("unavailable"))
+        research.research_institution("Fictional School", ["ballet"], client=client_for([row], allowed=[OFFICIAL]), fetcher=fetcher)
+        self.assertNotIn("https://unsearched.example/school", [call.args[0] for call in fetcher.call_args_list])
+
     def test_instructions_in_scripts_or_navigation_do_not_count_as_visible_evidence(self):
         self.assertNotIn(QUOTE, research.visible_text(f"<script>{QUOTE}</script><nav>{QUOTE}</nav><main>Actual curriculum</main>"))
         self.assertIn("Actual curriculum", research.visible_text("<header>Menu</header><main>Actual curriculum</main>"))
