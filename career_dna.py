@@ -21,7 +21,7 @@ ALIASES = {"ballet": "classical_ballet", "ballet_clasico": "classical_ballet",
            "contemporaneo": "contemporary", "contemporary_dance": "contemporary",
            "commercial_dance": "commercial", "hip_hop": "urban_dance", "hiphop": "urban_dance",
            "house": "urban_dance", "breaking": "urban_dance", "popping": "urban_dance",
-           "ballroom": "ballroom_latin", "latin": "ballroom_latin", "salsa": "ballroom_latin",
+           "ballroom": "ballroom_latin", "ballroom_and_latin": "ballroom_latin", "latin": "ballroom_latin", "salsa": "ballroom_latin",
            "actuar": "acting", "interpretacion": "acting", "canto": "singing", "vocal": "singing"}
 UNKNOWN = {"", "unknown", "not specified", "none", "n/a"}
 STAGES = {"recreational": (15, 25), "intermediate": (30, 40), "initial": (40, 50),
@@ -64,10 +64,22 @@ def research_reference(event):
 
 
 def institution_for(reference, institutions):
-    def key(value):
-        return re.sub(r"[^\w]+", " ", norm(value)).strip()
-    found = [i for i in institutions if key(reference) in {key(i["name"]), *(key(a) for a in i.get("aliases", []))}]
-    return found[0] if len(found) == 1 else None
+    from institution_identity import reference_key
+    found = [i for i in institutions if reference_key(reference) in {reference_key(i["name"]), *(reference_key(a) for a in i.get("aliases", []))}]
+    if len(found) <= 1:
+        return found[0] if found else None
+    # Historic spellings of the SAME programme may coexist. Reuse substantiated
+    # metadata per style; an owner correction always wins over an AI report.
+    merged = {"name": reference, "aliases": [], "tiers": {}, "style_metadata": {}}
+    for style in {s for i in found for s in i.get("tiers", {})}:
+        def rank(institution):
+            meta = institution.get("style_metadata", {}).get(style, {})
+            usable = meta.get("context_confirmed") and (meta.get("training_depth") not in {None, "unknown", "none"} or type(meta.get("company_score")) is int)
+            return bool(meta.get("locked")), bool(usable), norm(institution["name"]) == norm(reference), institution.get("updated_at", "")
+        best = max(found, key=rank)
+        merged["tiers"][style] = best.get("tiers", {}).get(style, "Unreviewed")
+        merged["style_metadata"][style] = best.get("style_metadata", {}).get(style, {})
+    return merged
 
 
 def date_bounds(value, today):
@@ -195,7 +207,7 @@ def training_range(event, style, institution):
         return max(1, lo+offset), max(1, hi+offset)
     if stage != "graduated":
         return None
-    if depth == "specialist":
+    if depth == "specialist" or depth == "substantial" and style in meta.get("primary_styles", []):
         return {"A": (65, 75), "B": (60, 70), "C": (55, 65)}.get(tier)
     primary = meta.get("primary_styles", [])
     focus = "musical_theatre" if all(s in primary for s in ("jazz", "acting", "singing")) else primary[0] if len(primary) == 1 else None
@@ -214,12 +226,15 @@ def training_range(event, style, institution):
 
 
 def assess_artist(facts, institutions, today):
+    from profile_fact_rules import cv_style_evidence, role_styles
     events = [copy.deepcopy(e) for e in facts.get("events", []) if e.get("evidence")]
     by_style, questions, pending = {s: [] for s in STYLES}, [], []
+    for style, entry in cv_style_evidence(facts).items():
+        by_style[style].append({**entry, "style_origin": "cv"})
     for event in events:
         direct = discipline(event.get("style"))
-        if direct:
-            by_style[direct].append({**event, "style_origin": "cv"})
+        for style in role_styles(event):
+            by_style[style].append({**event, "style": style, "style_origin": "cv"})
         ref = research_reference(event)
         institution = institution_for(ref, institutions) if ref else None
         if event.get("kind") in {"vocational", "trainee"}:
@@ -227,18 +242,23 @@ def assess_artist(facts, institutions, today):
                 if ref:
                     pending.append({"name": ref, "style": direct or "programme"})
             else:
+                supported = False
                 for style in STYLES:
                     if style in STYLES and style != direct and training_range(event, style, institution):
                         by_style[style].append({**event, "style": style, "style_origin": "researched_programme"})
+                        supported = True
+                if not supported and not direct:
+                    pending.append({"name": ref, "style": "programme"})
             if event.get("training_stage", "unknown") == "unknown":
                 questions.append({"id": "training_stage:"+str(event.get("id")), "question": "Did you complete this programme, or which stage did you reach?", "evidence": event["evidence"]})
-        elif not direct and event.get("kind") in {"professional", "soloist", "principal"}:
+        elif not role_styles(event) and event.get("kind") in {"professional", "soloist", "principal"}:
             # A company's repertoire does not prove the individual's disciplines.
             questions.append({"id": "credit_style:"+str(event.get("id")), "question": "Which disciplines did you actually perform in this credit?", "evidence": event["evidence"]})
     rows = []
     for style, own in by_style.items():
         if not own:
             continue
+        own = list({tuple(str(e.get(k, "")) for k in ("id", "kind", "institution", "programme", "production", "start_date", "end_date", "style", "style_origin")): e for e in own}.values())
         candidates, details, limited = [], [], False
         for e in own:
             ref = research_reference(e)
@@ -283,7 +303,7 @@ def assess_artist(facts, institutions, today):
         time = professional_duration([e for e in own if e.get("role_responsibility") != "background"], today)
         years = year_bonus(time["years"])
         responsibility = max((responsibility_bonus(e, today) for e in own), default=0)
-        unresolved = any(p["style"] in {style, "programme"} for p in pending if p["name"] in {research_reference(e) for e in own})
+        unresolved = any(p["style"] == "programme" for p in pending) or any(p["style"] == style for p in pending if p["name"] in {research_reference(e) for e in own})
         score = bounded_score(max(candidates)+years+responsibility) if candidates else None
         if not candidates and not unresolved:
             questions.append({"id": "style_evidence:"+style, "question": f"What training or performing experience do you have in {style.replace('_', ' ')}?", "evidence": list(dict.fromkeys(q for e in own for q in e.get("evidence", [])))[:3]})

@@ -621,44 +621,40 @@ def event_token(event):
 
 def profile_fact_questions(facts):
     """Small batches of factual questions. No ability scores are exposed."""
+    from profile_fact_rules import question, needs_credit_styles
     questions, seen = [], set()
     for event in facts.get("events", []):
+        if event.get("kind") in {"teaching", "award"}:
+            continue
         token = event_token(event)
         if token in seen:
             continue
         seen.add(token)
-        context = str(event.get("institution") or "this credit")
-        if context in UNKNOWN:
-            context = "this credit"
-        quote = " ".join(event.get("evidence", []))[:180]
-        context = f"{context}: {quote}"
         deferred = event.get("deferred_fields", [])
-        def add(field, text, options=None):
+        def add(field):
             if field not in deferred:
-                questions.append({"id": f"scoring_fact:{token}:{field}", "question": f"{text} ({context})",
-                                  "type": "single_select" if options else "text",
-                                  **({"options": [*options, "Prefer not to say"]} if options else {})})
+                questions.append({"id": f"scoring_fact:{token}:{field}", **question(field, event)})
         if facts.get("engine_version") == "career-dna-v1" and event.get("kind") in {"vocational", "trainee", "short_course", "listed"} and event.get("training_stage", "unknown") == "unknown":
-            add("training_stage", "Which stage of this training did you complete?", ["Recreational/basic", "Intermediate classes", "Initial professional stage", "Advanced professional stage", "Graduated"])
+            add("training_stage")
         if facts.get("engine_version") == "career-dna-v1" and event.get("kind") in {"vocational", "trainee"}:
             if norm(event.get("institution")) in UNKNOWN:
-                add("institution", "What is the name of the school or training provider?")
+                add("institution")
             elif norm(event.get("programme")) in UNKNOWN:
-                add("programme", "What is the exact programme or course you attended?")
+                add("programme")
         if event.get("kind") == "unclear":
-            add("kind", "Was this professional performing work or a student performance?", ["Paid professional performance", "Unpaid professional performance", "Student performance", "Teaching / non-performing work"])
-        if event.get("style") in (None, "", "unknown"):
-            add("style", "Which performing styles did this involve? List the styles, or Prefer not to say.")
+            add("kind")
+        if needs_credit_styles(event) or (facts.get("engine_version") != "career-dna-v1" and event.get("kind") in {"vocational", "trainee"} and event.get("style") in {None, "", "unknown"}):
+            add("style")
         if event.get("kind") in {"professional", "soloist", "principal"}:
             if event.get("paid") is None and facts.get("engine_version") != "career-dna-v1":
-                add("paid", "Was this paid performing work?", ["Yes", "No"])
+                add("paid")
             if event.get("performing") is None:
-                add("performing", "Was this a performing role?", ["Yes", "No"])
+                add("performing")
             if event.get("paid") is not False and event.get("performing") is not False:
                 for field, verb in (("start_date", "start"), ("end_date", "end")):
                     from career_dna import date_bounds
                     if full_date(event.get(field), date.today()) is None and not (facts.get("engine_version") == "career-dna-v1" and date_bounds(event.get(field), date.today())):
-                        add(field, f"When did this contract {verb}? Use YYYY-MM-DD, Present, or Prefer not to say.")
+                        add(field)
         if len(questions) >= 4:
             break
     return questions[:4]
@@ -667,13 +663,16 @@ def profile_fact_questions(facts):
 def apply_fact_answers(facts, answers):
     result = copy.deepcopy(facts)
     allowed = {q["id"] for q in profile_fact_questions(facts)}
+    groups = {}
+    for event in result.get("events", []):
+        groups.setdefault(event_token(event), []).append(event)
     applied = 0
     for answer in answers:
         identifier, value = answer.get("id", ""), str(answer.get("answer", "")).strip()
         if identifier not in allowed or not value:
             continue
         _, token, field = identifier.split(":")
-        targets = [e for e in result.get("events", []) if event_token(e) == token]
+        targets = list(groups.get(token, []))
         if field == "style":
             targets = [e for e in targets if e.get("style") in (None, "", "unknown")]
         if not targets:
@@ -715,13 +714,22 @@ def apply_fact_answers(facts, answers):
             for e in targets:
                 e["kind"], e["paid"], e["performing"] = mapping[value]
         elif field == "style":
-            styles = list(dict.fromkeys(style_key(s) for s in value.split(",") if style_key(s) not in {"", "unknown"}))
+            from career_dna import discipline
+            choices = [s.strip() for s in value.split(",") if s.strip()]
+            normalise_style = discipline if facts.get("engine_version") == "career-dna-v1" else style_key
+            styles = list(dict.fromkeys(normalise_style(s) for s in choices if normalise_style(s) not in {None, "", "unknown"}))
+            if facts.get("engine_version") == "career-dna-v1" and any(discipline(s) is None for s in choices):
+                raise ValueError("Choose one or more of the listed performing styles.")
             if not styles or len(styles) > 12:
                 raise ValueError("Enter between one and twelve performing styles, separated by commas.")
+            copies = []
             for e in targets:
                 e["style"] = styles[0]
                 for style in styles[1:]:
-                    result["events"].append({**copy.deepcopy(e), "style": style})
+                    copies.append({**copy.deepcopy(e), "style": style})
+            result["events"].extend(copies)
+            groups[token].extend(copies)
+            targets.extend(copies)
         for e in targets:
             e.setdefault("confirmed_fields", []).append(field)
         applied += 1

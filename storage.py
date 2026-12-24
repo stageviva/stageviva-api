@@ -1944,8 +1944,9 @@ class StageVivaStorage:
             return False
         found = self.connection.execute("SELECT name_key, name, tiers_json FROM scoring_institutions WHERE name_key=?", (key,)).fetchone()
         if found is None:
+            from institution_identity import reference_key
             found = next((r for r in self.connection.execute("SELECT name_key, name, tiers_json, aliases_json FROM scoring_institutions")
-                          if key in {name_key(a) for a in json.loads(r["aliases_json"])}), None)
+                          if reference_key(name) in {reference_key(r["name"]), *(reference_key(a) for a in json.loads(r["aliases_json"]))}), None)
         if found:
             name, key = found["name"], name_key(found["name"])
             meta = self.connection.execute("SELECT metadata_json FROM scoring_institution_style_metadata WHERE name_key=? AND style=?", (key, style)).fetchone()
@@ -2123,8 +2124,9 @@ class StageVivaStorage:
                     "institution": "unknown", "evidence": ["Performer-listed style; training and experience not yet confirmed"]})
         institutions = self.list_scoring_institutions(include_sources=False)
         from career_dna import research_reference
-        names = {name_key(e.get("institution")) for e in facts.get("events", [])} | {name_key(research_reference(e)) for e in facts.get("events", [])} | {name_key(facts.get("company"))}
-        institutions = [i for i in institutions if names & {name_key(i["name"]), *(name_key(a) for a in i["aliases"])}]
+        from institution_identity import reference_key
+        names = {reference_key(e.get("institution")) for e in facts.get("events", [])} | {reference_key(research_reference(e)) for e in facts.get("events", [])} | {reference_key(facts.get("company"))}
+        institutions = [i for i in institutions if names & {reference_key(i["name"]), *(reference_key(a) for a in i["aliases"])}]
         result = assess_artist(facts, institutions, date.today()) if kind == "artist" else assess_opportunity(facts, institutions)
         calculated = copy.deepcopy(result["styles"])
         overrides = json.loads(record["overrides_json"]) if record else {}

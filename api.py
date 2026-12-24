@@ -1211,7 +1211,9 @@ def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) 
     base = _matching_profile_questions(dna)
     preferences = dna.get("preferences", {})
     if assessment.get("version") == "career-dna-v1":
-        if not dna.get("disciplines_reviewed"):
+        from profile_fact_rules import cv_style_evidence, role_styles
+        has_cv_styles = bool(cv_style_evidence(assessment.get("facts", {}))) or any(role_styles(e) for e in assessment.get("facts", {}).get("events", []))
+        if not dna.get("disciplines_reviewed") and not has_cv_styles and not any(r.get("score") is not None for r in assessment.get("styles", [])):
             base.append({"id": "all_disciplines", "question": "Which disciplines do you train or perform in? Include those missing from your CV.", "type": "multi_select", "options": ["Ballet", "Contemporary", "Jazz", "Commercial", "Urban dance", "Ballroom and Latin", "Tap", "Acting", "Singing"]})
         if not preferences.get("preferred_countries") and not preferences.get("geography_deferred"):
             base.append({"id": "preferred_countries", "question": "Which countries would you like to work in? Separate names with commas, or write Worldwide or Prefer not to say.", "type": "text"})
@@ -1238,7 +1240,10 @@ def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) 
         # The new per-credit questions replace the old classification question;
         # never ask the same professional/student distinction twice.
         base = [q for q in base if not q["id"].startswith("performance_kind:")]
-        questions = [*profile_fact_questions(assessment["facts"]), *base]
+        factual = profile_fact_questions(assessment["facts"])
+        essential = [q for q in factual if q["id"].rsplit(":", 1)[-1] in {"kind", "training_stage", "institution", "programme"}]
+        details = [q for q in factual if q not in essential]
+        questions = [*essential, *base, *details]
         return questions[:4] if assessment.get("version") == "career-dna-v1" else [*base, *profile_fact_questions(assessment["facts"])]
     return base
 
