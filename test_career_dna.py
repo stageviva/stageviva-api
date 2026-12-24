@@ -47,6 +47,12 @@ def condition(category="capability", name="partnering", **changes):
 
 
 class CareerRubricTest(unittest.TestCase):
+    def test_company_research_is_reused_between_roles_and_productions(self):
+        first = event(kind="professional", institution="Fictional Ballet", production="First Ballet")
+        second = {**first, "production": "Second Ballet", "role_responsibility": "principal"}
+        self.assertEqual(research_reference(first), "Fictional Ballet")
+        self.assertEqual(research_reference(first), research_reference(second))
+        self.assertNotEqual(research_reference(event(programme="Level 6")), research_reference(event(programme="Level 7")))
     def test_one_hundred_varied_profiles_have_independent_repeatable_numbers(self):
         for i in range(100):
             style = STYLES[i % len(STYLES)]

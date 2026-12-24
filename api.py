@@ -2695,6 +2695,12 @@ def _numeric_assessment_document(kind: str, entity_id: str, storage: StageVivaSt
 def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storage: Storage) -> dict:
     document = _numeric_assessment_document(kind, entity_id, storage)
     result = storage.get_evidence_assessment(kind, entity_id, document)
+    if result["status"] == "current" and result.get("version") == "career-dna-v1":
+        # Owner inspection can pick up repaired source verification and new
+        # company cache identities without paying to re-extract the CV/listing.
+        for name, style in institution_research.research_pairs(result.get("facts", {})):
+            storage.enqueue_institution_research(name, style, require_context=True, require_company_score=kind == "opportunity", priority=2)
+        storage.connection.commit()
     scoring_backfill.setup(storage)
     row = storage.connection.execute("SELECT status FROM scoring_backfill_jobs WHERE kind=? AND entity_id=? AND priority=1", (kind, entity_id)).fetchone()
     result["refresh_status"] = row[0] if row else None

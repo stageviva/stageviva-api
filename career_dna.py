@@ -50,11 +50,15 @@ def discipline(value):
 
 
 def research_reference(event):
-    """Keep campuses/programmes/productions apart in persistent cache identities."""
+    """Scope curricula by programme/campus; reuse company baselines per style.
+
+    Productions and responsibilities stay on the individual credit. They do not
+    require another institutional report for every role in the same company.
+    """
     name = str(event.get("institution") or "").strip()
     if norm(name) in UNKNOWN:
         return ""
-    fields = ("programme", "campus") if event.get("kind") in {"vocational", "trainee", "short_course"} else ("production",)
+    fields = ("programme", "campus") if event.get("kind") in {"vocational", "trainee", "short_course"} else ()
     context = [f"{key}: {str(event[key]).strip()}" for key in fields if norm(event.get(key)) not in UNKNOWN]
     return name + (" [" + "; ".join(context) + "]" if context else "")
 

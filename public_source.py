@@ -37,7 +37,7 @@ def public_url(value: str) -> bool:
         return False
 
 
-def fetch_public_html(url: str, headers: dict[str, str], timeout: int = 20) -> tuple[str, str]:
+def fetch_public_html(url: str, headers: dict[str, str], timeout: int = 20, *, allow_pdf: bool = False) -> tuple[str, str]:
     """Resolve and pin the connection at every redirect, keeping TLS hostname checks."""
     started = time.monotonic()
     for _ in range(5):
@@ -73,14 +73,30 @@ def fetch_public_html(url: str, headers: dict[str, str], timeout: int = 20) -> t
                 continue
             if response.status != 200:
                 raise PublicSourceError(f"Source {host} returned HTTP {response.status}.")
-            if "html" not in response.headers.get("Content-Type", "").lower():
+            content_type = response.headers.get("Content-Type", "")
+            is_pdf = "application/pdf" in content_type.lower()
+            if "html" not in content_type.lower() and not (allow_pdf and is_pdf):
                 raise PublicSourceError(f"Source {host} did not return HTML.")
             if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                 raise PublicSourceError("Source returned unexpected compression.")
             content = response.read(2_000_001, decode_content=False)
             if len(content) > 2_000_000:
                 raise PublicSourceError("Source exceeded the HTML size limit.")
-            content_type = response.headers.get("Content-Type", "")
+            if allow_pdf and is_pdf:
+                import html as html_module
+                import pymupdf
+                try:
+                    with pymupdf.open(stream=content, filetype="pdf") as document:
+                        pieces, length = [], 0
+                        for page in list(range(min(8, len(document)))):
+                            text = document[page].get_text()[:90_000-length]
+                            pieces.append(text)
+                            length += len(text)
+                            if length >= 90_000:
+                                break
+                    return "<main>"+html_module.escape("\n".join(pieces))+"</main>", url
+                except Exception as error:
+                    raise PublicSourceError("Source PDF could not be read.") from error
             encoding = content_type.lower().split("charset=", 1)[-1].split(";", 1)[0].strip(' "\'') if "charset=" in content_type.lower() else "utf-8"
             try:
                 return content.decode(encoding, errors="replace"), url

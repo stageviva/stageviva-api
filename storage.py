@@ -24,7 +24,7 @@ from style_assessment import FIELD as NUMERIC_STYLE_FIELD, VERSION as NUMERIC_ST
 from evidence_scoring import (FACTS_FIELD, VERSION as EVIDENCE_VERSION, CONFIG as SCORING_CONFIG, document_signature,
                               legacy_facts, assess_artist, assess_opportunity, name_key, style_key, scoring_style,
                               institution_tier as institution_tier_for_storage)
-from institution_research import ACTOR as RESEARCH_ACTOR, research_pairs
+from institution_research import ACTOR as RESEARCH_ACTOR, VERSION as RESEARCH_VERSION, research_pairs
 
 
 def norm_institution_unknown(value):
@@ -1951,8 +1951,15 @@ class StageVivaStorage:
             metadata = json.loads(meta[0]) if meta else {}
             if metadata.get("locked"):
                 return False
+            # Retry a previously unverified source set once when its verifier
+            # changes. This is a new bounded investigation, not a usage reset.
+            if require_context and metadata and metadata.get("version") != RESEARCH_VERSION and json.loads(found["tiers_json"]).get(style, "Unreviewed") == "Unreviewed":
+                marker = f"institution-verifier-retry:{RESEARCH_VERSION}:{key}"
+                inserted = self.connection.execute("INSERT OR IGNORE INTO app_settings(key,value) VALUES (?,?)", (marker, "queued")).rowcount
+                if inserted:
+                    self.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,error=NULL WHERE name_key=? AND status='uncertain'", (_utc_now(), key))
             if json.loads(found["tiers_json"]).get(style, "Unreviewed") != "Unreviewed":
-                if (not require_context or metadata.get("version") == "institution-research-v3") and (not require_company_score or metadata.get("company_score") is not None or metadata.get("version") in {"institution-research-v2", "institution-research-v3"}):
+                if (not require_context or metadata.get("version") in {"institution-research-v3", RESEARCH_VERSION}) and (not require_company_score or metadata.get("company_score") is not None or metadata.get("version") in {"institution-research-v2", "institution-research-v3", RESEARCH_VERSION}):
                     return False
                 self.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,attempts=0 WHERE name_key=? AND style=? AND status IN ('complete','uncertain')", (_utc_now(), key, style))
         cursor = self.connection.execute("""INSERT OR IGNORE INTO scoring_institution_research
@@ -2042,7 +2049,7 @@ class StageVivaStorage:
                 rating = next((r for r in ratings if r["style"] == style), {"style": style, "tier": "Unreviewed", "reason": "No usable research result", "confidence": "unknown", "origin": "ai", "sources": []})
                 if not locked:
                     # Permit numeric upgrades of previously researched tiers.
-                    if tiers.get(style, "Unreviewed") == "Unreviewed" or rating.get("version") == "institution-research-v3":
+                    if tiers.get(style, "Unreviewed") == "Unreviewed" or rating.get("version") in {"institution-research-v3", RESEARCH_VERSION}:
                         tiers[style] = rating["tier"]
                     changed = True
                     self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (job["name_key"], style, json.dumps({**rating, "locked": False})))

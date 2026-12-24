@@ -91,6 +91,49 @@ class ResearchGroundingTest(unittest.TestCase):
         self.assertNotIn(QUOTE, research.visible_text(f"<script>{QUOTE}</script><nav>{QUOTE}</nav><main>Actual curriculum</main>"))
         self.assertIn("Actual curriculum", research.visible_text("<header>Menu</header><main>Actual curriculum</main>"))
 
+    def test_indexed_snippet_mismatch_is_rechecked_against_actual_page_references(self):
+        from source_references import registry
+        initial = rating(evidence=[{"url": OFFICIAL, "quote": "A paraphrase of a current curriculum that was only in the search index", "kind": "official"},
+                                  {"url": INDEPENDENT, "quote": OTHER, "kind": "independent"}])
+        corrected = rating(context_confirmed=True, training_depth="specialist", primary_styles=["classical_ballet"],
+            evidence=[{"url": OFFICIAL, "quote": next(iter(registry(f"Fictional School. {QUOTE}"))), "kind": "official"},
+                      {"url": INDEPENDENT, "quote": next(iter(registry(f"Fictional School. {OTHER}"))), "kind": "independent"}])
+        client = client_for([initial])
+        client.responses.create.side_effect = [client_for([initial]).responses.create.return_value, client_for([corrected]).responses.create.return_value]
+        result = research.research_institution("Fictional School", ["ballet"], client=client, fetcher=fetch)
+        self.assertEqual(result[0]["tier"], "B")
+        self.assertEqual(result[0]["training_depth"], "specialist")
+        self.assertEqual(len(result[0]["sources"]), 2)
+        self.assertEqual(client.responses.create.call_count, 2)
+        self.assertIn("retrieved_pages", json.loads(client.responses.create.call_args.kwargs["input"]))
+        self.assertEqual(self.reserve.call_args.args[1], "institution_research_grounding")
+
+    def test_qualification_word_order_can_vary_inside_verified_same_source_context(self):
+        text = "Fictional School offers a Level 6 Diploma in classical ballet, validated by Trinity College London."
+        pages = {OFFICIAL: {"url": OFFICIAL, "text": text}, INDEPENDENT: {"url": INDEPENDENT, "text": OTHER}}
+        raw = {"identity": "confirmed", "ratings": [rating(context_confirmed=True, training_depth="specialist", primary_styles=["classical_ballet"],
+            evidence=[{"url": OFFICIAL, "quote": text, "kind": "official"}, {"url": INDEPENDENT, "quote": OTHER, "kind": "independent"}])]}
+        rows = research.validate_ratings("Fictional School [programme: Trinity Level 6 Diploma]", ["classical_ballet"], raw, pages)
+        self.assertTrue(rows[0]["context_confirmed"])
+        wrong = research.validate_ratings("Fictional School [programme: Trinity Level 7 Diploma]", ["classical_ballet"], raw, pages)
+        self.assertFalse(wrong[0]["context_confirmed"])
+
+    def test_pdf_research_retains_dns_pinning_tls_and_document_bounds(self):
+        import socket
+        import pymupdf
+        from public_source import fetch_public_html
+        with pymupdf.open() as document:
+            document.new_page().insert_text((50, 50), "Independent inspection confirms a professional ballet curriculum.")
+            pdf = document.tobytes()
+        response = Mock(status=200, headers={"Content-Type": "application/pdf"})
+        response.read.return_value = pdf
+        with patch("public_source.socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 443))]), patch("public_source.urllib3.HTTPSConnectionPool") as pool:
+            pool.return_value.urlopen.return_value = response
+            html, url = fetch_public_html("https://inspection.example/report", {}, allow_pdf=True)
+            self.assertIn("professional ballet curriculum", research.visible_text(html))
+            self.assertEqual(pool.call_args.kwargs["assert_hostname"], "inspection.example")
+            response.read.assert_called_once_with(2_000_001, decode_content=False)
+
 
 class ResearchQueueTest(unittest.TestCase):
     def setUp(self):
@@ -230,6 +273,19 @@ class ResearchQueueTest(unittest.TestCase):
         self.queue(); job = self.store.claim_institution_research()
         self.store.finish_institution_research(job, [self.result(tier="Unreviewed")])
         self.assertEqual(self.store.institution_research_jobs()[0]["status"], "uncertain")
+        self.assertIsNone(self.store.claim_institution_research())
+
+    def test_verifier_upgrade_retries_old_uncertainty_once_without_resetting_usage(self):
+        self.queue()
+        first = self.store.claim_institution_research()
+        self.store.finish_institution_research(first, [self.result(tier="Unreviewed") | {"version": "institution-research-v3"}])
+        self.store.enqueue_institution_research("Fictional School", "ballet", require_context=True, priority=2)
+        self.store.connection.commit()
+        retry = self.store.claim_institution_research()
+        self.assertIsNotNone(retry)
+        self.store.finish_institution_research(retry, [self.result(tier="Unreviewed") | {"version": research.VERSION}])
+        self.store.enqueue_institution_research("Fictional School", "ballet", require_context=True, priority=2)
+        self.store.connection.commit()
         self.assertIsNone(self.store.claim_institution_research())
 
     def test_worker_closes_connections_and_uses_only_institution_names_and_styles(self):
