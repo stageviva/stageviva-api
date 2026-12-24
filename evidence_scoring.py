@@ -580,6 +580,10 @@ def assess_opportunity(facts, institutions):
                 contextual = max(1, min(99, baseline+adjustment))
                 score = stated if stated in {30, 50} else round(.75*contextual+.25*stated) if stated is not None else contextual
                 basis = "company_and_requirements"
+            elif stated is not None:
+                # Explicit source-backed ability wording is usable while a
+                # company baseline is unavailable; never substitute a default.
+                score, basis = stated, "stated_wording"
             elif facts.get("company", "unknown") not in UNKNOWN:
                 score, basis = None, "research_pending"
             elif stated is None:

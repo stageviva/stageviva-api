@@ -1951,6 +1951,9 @@ class StageVivaStorage:
             metadata = json.loads(meta[0]) if meta else {}
             if metadata.get("locked"):
                 return False
+            if metadata.get("context_confirmed") and (metadata.get("training_depth") not in {None, "unknown"} or type(metadata.get("company_score")) is int):
+                if not require_company_score or metadata.get("institution_kind") == "school" or type(metadata.get("company_score")) is int:
+                    return False
             # Retry a previously unverified source set once when its verifier
             # changes. This is a new bounded investigation, not a usage reset.
             if require_context and metadata and metadata.get("version") != RESEARCH_VERSION and json.loads(found["tiers_json"]).get(style, "Unreviewed") == "Unreviewed":
@@ -2047,6 +2050,21 @@ class StageVivaStorage:
                 metadata_before[style] = json.loads(meta[0]) if meta else None
                 locked = bool(meta and json.loads(meta[0]).get("locked"))
                 rating = next((r for r in ratings if r["style"] == style), {"style": style, "tier": "Unreviewed", "reason": "No usable research result", "confidence": "unknown", "origin": "ai", "sources": []})
+                def usable(value):
+                    return bool(value and value.get("context_confirmed") and value.get("sources") and value.get("tier") in {"A", "B", "C"}
+                                and (type(value.get("company_score")) is int or value.get("training_depth") not in {None, "unknown", "none"}))
+                previous = metadata_before[style]
+                if not locked and not usable(previous):
+                    # Recover source-verified metadata that an earlier faulty
+                    # refresh replaced. Never touch an owner's correction.
+                    for history in self.connection.execute("SELECT next_json FROM scoring_institution_history WHERE name_key=? ORDER BY id DESC LIMIT 20", (job["name_key"],)):
+                        candidate = json.loads(history[0]).get("style_metadata", {}).get(style)
+                        if usable(candidate) and candidate.get("origin") == "ai":
+                            previous = candidate
+                            break
+                if not locked and usable(previous) and (not usable(rating) or type(previous.get("company_score")) is int and type(rating.get("company_score")) is not int):
+                    rating = {**previous, "last_refresh_uncertain_at": _utc_now()}
+                    tiers[style] = previous["tier"]
                 if not locked:
                     # Permit numeric upgrades of previously researched tiers.
                     if tiers.get(style, "Unreviewed") == "Unreviewed" or rating.get("version") in {"institution-research-v3", RESEARCH_VERSION}:

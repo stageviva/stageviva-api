@@ -16,7 +16,7 @@ from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled, rese
 from evidence_scoring import name_key, norm, obj, style_key, scoring_style, STRING
 from public_source import PublicSourceError, fetch_public_html, public_url
 
-VERSION = "institution-research-v6"
+VERSION = "institution-research-v7"
 MODEL = os.getenv("STAGEVIVA_INSTITUTION_RESEARCH_MODEL", "gpt-5.4-mini")
 ACTOR = "institution-research"
 
@@ -272,6 +272,7 @@ def research_institution(name, styles, *, client=None, fetcher=fetch_research_pa
     # matching or acceptance of invented quotations.
     needs_check = any(candidate.get("evidence") and
         (row["tier"] == "Unreviewed" and candidate.get("tier") in {"A", "B", "C"}
+         or candidate.get("tier") in {"A", "B"} and row["tier"] != candidate.get("tier")
          or candidate.get("context_confirmed") and not row["context_confirmed"]
          or candidate.get("company_score") is not None and row["company_score"] is None)
         for row in result for candidate in raw.get("ratings", []) if style_key(candidate.get("style")) == row["style"])
@@ -312,7 +313,12 @@ def validate_ratings(name, styles, raw, fetched):
         if tier in {"A", "B"}:
             official = {source_domain(s["url"]) for s in sources if s["kind"] == "official"}
             independent = {source_domain(s["url"]) for s in sources if s["kind"] == "independent"}
-            supported &= confidence in {"high", "moderate"} and bool(official and independent - official)
+            corroborated = confidence in {"high", "moderate"} and bool(official and independent - official)
+            if supported and not corroborated:
+                # Verified provision remains usable at the established tier;
+                # missing corroboration cannot prove the higher category.
+                tier, confidence = "C", "limited"
+                reason = "Verified provision; higher-tier corroboration remains incomplete. " + reason
         if tier not in {"A", "B", "C"} or not supported:
             tier, confidence = "Unreviewed", "unknown"
             reason = "Insufficient verified style-specific evidence or uncertain identity. " + reason
@@ -323,7 +329,11 @@ def validate_ratings(name, styles, raw, fetched):
                 and confidence in {"high", "moderate"} and official and independent - official
                 and type(company_score) is int and 1 <= company_score <= 100):
             company_score = None
-        context_confirmed = bool(row.get("context_confirmed") and raw.get("identity") == "confirmed" and official)
+        # A statutory inspection is primary programme evidence even when the
+        # school's own website is unavailable. This never establishes a company
+        # numerical baseline without the separate corroboration above.
+        statutory = any((urlsplit(s["url"]).hostname or "").lower().endswith(".ofsted.gov.uk") for s in sources)
+        context_confirmed = bool(row.get("context_confirmed") and raw.get("identity") == "confirmed" and (official or statutory))
         # A model boolean alone cannot validate a specific programme/production.
         qualifiers = re.findall(r"(?:programme|campus|production):\s*([^;\]]+)", name)
         for qualifier in qualifiers:

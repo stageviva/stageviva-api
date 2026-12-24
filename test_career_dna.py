@@ -129,6 +129,21 @@ class CareerRubricTest(unittest.TestCase):
         self.assertGreater(assess_artist(facts([principal]), [company(e)], TODAY)["styles"][0]["score"], actor)
         self.assertIsNone(assess_artist(facts([e]), [], TODAY)["styles"][0]["score"])
 
+    def test_verified_training_is_not_erased_by_an_unavailable_company_report(self):
+        training = event()
+        work = event(id="contract", kind="professional", institution="Unknown Company", programme="unknown", campus="unknown", start_date="2026-01-01", end_date="2026-12-01")
+        result = assess_artist(facts([training, work]), [school(training)], TODAY)
+        self.assertIsInstance(result["styles"][0]["score"], int)
+        self.assertEqual(result["styles"][0]["confidence"], "limited")
+        self.assertTrue(result["research_pending"])
+
+    def test_explicit_audition_level_remains_usable_without_company_baseline(self):
+        from evidence_scoring import assess_opportunity
+        data = {"engine_version": VERSION, "company": "Unknown company", "requirements": [{"style": "classical_ballet", "importance": "essential", "level_wording": "excellent", "evidence": ["Excellent classical ballet technique is required."]}]}
+        result = assess_opportunity(data, [])
+        self.assertIsInstance(result["styles"][0]["score"], int)
+        self.assertEqual(result["styles"][0]["basis"], "stated_wording")
+
     def test_partial_dates_are_bounded_and_unpaid_professional_work_counts(self):
         e = event(kind="professional", paid=False, start_date="2020", end_date="2023")
         duration = professional_duration([e, {**e, "style": "jazz"}], TODAY)

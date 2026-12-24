@@ -60,7 +60,7 @@ class ResearchGroundingTest(unittest.TestCase):
                 self.assertEqual(result[0]["tier"], "Unreviewed")
 
     def test_a_and_b_require_independent_corroboration_but_c_can_use_official_evidence(self):
-        for tier, expected in (("A", "Unreviewed"), ("B", "Unreviewed"), ("C", "C")):
+        for tier, expected in (("A", "C"), ("B", "C"), ("C", "C")):
             one = rating(tier=tier, evidence=[{"url": OFFICIAL, "quote": QUOTE, "kind": "official"}])
             self.assertEqual(research.research_institution("Fictional School", ["ballet"], client=client_for([one]), fetcher=fetch)[0]["tier"], expected)
 
@@ -133,6 +133,15 @@ class ResearchGroundingTest(unittest.TestCase):
         self.assertTrue(rows[0]["context_confirmed"])
         wrong = research.validate_ratings("Fictional School [programme: Trinity Level 7 Diploma]", ["classical_ballet"], raw, pages)
         self.assertFalse(wrong[0]["context_confirmed"])
+
+    def test_statutory_inspection_can_confirm_programme_when_school_site_is_unavailable(self):
+        url = "https://files.ofsted.gov.uk/report.pdf"
+        text = "Fictional School provides the Level 6 Diploma validated by Trinity and excellent classical ballet training."
+        raw = {"identity": "confirmed", "ratings": [rating(context_confirmed=True, training_depth="specialist", institution_kind="school", evidence=[{"url": url, "quote": text, "kind": "independent"}])]}
+        row = research.validate_ratings("Fictional School [programme: Trinity Level 6 Diploma]", ["classical_ballet"], raw, {url: {"url": url, "text": text}})[0]
+        self.assertTrue(row["context_confirmed"])
+        self.assertEqual(row["tier"], "C")
+        self.assertIsNone(row["company_score"])
 
     def test_long_report_keeps_institution_passages_and_grounded_schema_uses_single_refs(self):
         text = "Introduction " * 2500 + "Fictional School offers a professional classical ballet programme." + " Appendix" * 4000
@@ -291,6 +300,23 @@ class ResearchQueueTest(unittest.TestCase):
         item = next(i for i in self.store.list_scoring_institutions() if i["name"] == "Fictional School")
         self.assertEqual(item["tiers"]["classical_ballet"], "C")
         self.assertTrue(item["style_metadata"]["classical_ballet"]["locked"])
+
+    def test_uncertain_refresh_recovers_previous_verified_programme_metadata(self):
+        self.queue(); job = self.store.claim_institution_research()
+        known = {**self.result(), "context_confirmed": True, "training_depth": "specialist", "institution_kind": "school", "version": "institution-research-v5"}
+        self.store.finish_institution_research(job, [known])
+        # Reproduce the old regression while retaining its normal audit history.
+        key = job["name_key"]
+        self.store.connection.execute("UPDATE scoring_institutions SET tiers_json=? WHERE name_key=?", (json.dumps({"classical_ballet": "Unreviewed"}), key))
+        self.store.connection.execute("UPDATE scoring_institution_style_metadata SET metadata_json=? WHERE name_key=?", (json.dumps({"version": research.VERSION, "context_confirmed": False}), key))
+        self.store.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before='2000-01-01' WHERE name_key=?", (key,))
+        self.store.connection.commit()
+        retried = self.store.claim_institution_research()
+        self.store.finish_institution_research(retried, [{**self.result(tier="Unreviewed"), "version": research.VERSION}])
+        item = self.store.list_scoring_institutions()[0]
+        self.assertEqual(item["tiers"]["classical_ballet"], "B")
+        self.assertTrue(item["style_metadata"]["classical_ballet"]["context_confirmed"])
+        self.assertFalse(self.store.enqueue_institution_research("Fictional School", "ballet", require_context=True))
 
     def test_owner_edit_during_research_cannot_be_overwritten(self):
         self.queue(); job = self.store.claim_institution_research()
