@@ -620,44 +620,38 @@ def event_token(event):
 
 
 def profile_fact_questions(facts):
-    """Small batches of factual questions. No ability scores are exposed."""
-    from profile_fact_rules import question, needs_credit_styles
+    """Only high-value uncertainties: at most one school and one paid credit.
+
+    Production styles, dates and role details are read from sources, not an
+    interview repeated for every credit. Unknown pay never means student work.
+    """
+    from profile_fact_rules import question
     questions, seen = [], set()
+    school_asked = paid_asked = False
     for event in facts.get("events", []):
-        if event.get("kind") in {"teaching", "award"}:
-            continue
         token = event_token(event)
         if token in seen:
             continue
         seen.add(token)
         deferred = event.get("deferred_fields", [])
-        def add(field):
+        field = None
+        if not school_asked and event.get("kind") in {"vocational", "trainee", "short_course", "listed"}:
+            if event.get("training_stage", "unknown") == "unknown":
+                field = "training_stage"
+            elif event.get("kind") in {"vocational", "trainee"}:
+                if norm(event.get("institution")) in UNKNOWN:
+                    field = "institution"
+                elif norm(event.get("programme")) in UNKNOWN:
+                    field = "programme"
+            if field and field not in deferred:
+                questions.append({"id": f"scoring_fact:{token}:{field}", **question(field, event)})
+                school_asked = True
+        if not paid_asked and event.get("kind") in {"unclear", "professional", "soloist", "principal"} and event.get("paid") is None and "kind" not in deferred:
+            field = "kind" if event.get("kind") == "unclear" else "paid"
             if field not in deferred:
                 questions.append({"id": f"scoring_fact:{token}:{field}", **question(field, event)})
-        if facts.get("engine_version") == "career-dna-v1" and event.get("kind") in {"vocational", "trainee", "short_course", "listed"} and event.get("training_stage", "unknown") == "unknown":
-            add("training_stage")
-        if facts.get("engine_version") == "career-dna-v1" and event.get("kind") in {"vocational", "trainee"}:
-            if norm(event.get("institution")) in UNKNOWN:
-                add("institution")
-            elif norm(event.get("programme")) in UNKNOWN:
-                add("programme")
-        if event.get("kind") == "unclear":
-            add("kind")
-        if needs_credit_styles(event) or (facts.get("engine_version") != "career-dna-v1" and event.get("kind") in {"vocational", "trainee"} and event.get("style") in {None, "", "unknown"}):
-            add("style")
-        if event.get("kind") in {"professional", "soloist", "principal"}:
-            if event.get("paid") is None and facts.get("engine_version") != "career-dna-v1":
-                add("paid")
-            if event.get("performing") is None:
-                add("performing")
-            if event.get("paid") is not False and event.get("performing") is not False:
-                for field, verb in (("start_date", "start"), ("end_date", "end")):
-                    from career_dna import date_bounds
-                    if full_date(event.get(field), date.today()) is None and not (facts.get("engine_version") == "career-dna-v1" and date_bounds(event.get(field), date.today())):
-                        add(field)
-        if len(questions) >= 4:
-            break
-    return questions[:4]
+            paid_asked = True
+    return questions
 
 
 def apply_fact_answers(facts, answers):
@@ -709,8 +703,14 @@ def apply_fact_answers(facts, answers):
                 e[field] = value == "Yes"
         elif field == "kind":
             mapping = {"Paid professional performance": ("professional", True, True), "Unpaid professional performance": ("professional", False, True), "Student performance": ("student", False, True), "Teaching / non-performing work": ("teaching", None, False)}
+            if value in {"Yes", "No"}:
+                for e in targets:
+                    e["paid"] = value == "Yes"
+                    e.setdefault("confirmed_fields", []).append("paid")
+                applied += 1
+                continue
             if value not in mapping:
-                raise ValueError("Choose a performing-work classification.")
+                raise ValueError("Choose Yes or No.")
             for e in targets:
                 e["kind"], e["paid"], e["performing"] = mapping[value]
         elif field == "style":

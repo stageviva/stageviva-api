@@ -56,19 +56,12 @@ class ProfileCompletionTest(unittest.TestCase):
         f=facts([event(style='unknown'),event(id='teacher',kind='teaching',style='unknown',programme='Modern Theatre Qualified Teacher')])
         self.assertEqual(profile_fact_questions(f),[])
 
-    def test_mixed_singer_and_dance_credit_asks_only_missing_dance_component(self):
+    def test_mixed_singer_and_dance_credit_does_not_ask_for_production_genres(self):
         e=event(style='unknown',kind='student',programme='College production',production='Spring Show',evidence=['Dance Captain, Solo Singer'])
-        f=facts([e]); q=profile_fact_questions(f)[0]
-        self.assertEqual(q['type'],'multi_select')
-        self.assertIn('dance styles',q['question']); self.assertNotIn('Singing',q['options'])
-        self.assertNotIn('Dance Captain, Solo Singer',q['question'])
-        self.assertLess(len(q['question']),150)
-        updated,n=apply_fact_answers(f,[{'id':q['id'],'answer':'Jazz, Commercial'}])
-        self.assertEqual(n,1)
-        self.assertEqual({e['style'] for e in updated['events']},{'jazz','commercial'})
-        a=assess_artist(updated,[],date(2026,12,24))
+        f=facts([e])
+        self.assertEqual(profile_fact_questions(f), [])
+        a=assess_artist(f,[],date(2026,12,24))
         self.assertIn('singing',{r['style'] for r in a['styles']})
-        self.assertEqual(profile_fact_questions(updated),[])
 
     def test_stated_singer_credit_does_not_repeat_a_style_question(self):
         f=facts([event(kind='professional',style='unknown',evidence=['Solo Singer in Spring Show'])])
@@ -80,12 +73,13 @@ class ProfileCompletionTest(unittest.TestCase):
         self.assertIn((ref,'singing'),research_pairs(f))
         self.assertTrue(requires_company_score(f,ref,'singing'))
 
-    def test_declined_style_answer_stays_unknown_and_cannot_combine_with_styles(self):
-        f=facts([event(kind='professional',style='unknown')]); q=profile_fact_questions(f)[0]
-        with self.assertRaises(ValueError):
-            apply_fact_answers(f,[{'id':q['id'],'answer':'Ballet, Prefer not to say'}])
+    def test_declined_paid_answer_stays_unknown_and_does_not_relabel_work(self):
+        f=facts([event(kind='unclear',style='unknown',paid=None)]); q=profile_fact_questions(f)[0]
         updated,n=apply_fact_answers(f,[{'id':q['id'],'answer':'Prefer not to say'}])
-        self.assertEqual(n,1); self.assertFalse(any(x['id']==q['id'] for x in profile_fact_questions(updated)))
+        self.assertEqual(n,1)
+        self.assertIsNone(updated['events'][0]['paid'])
+        self.assertEqual(updated['events'][0]['kind'], 'unclear')
+        self.assertFalse(any(x['id']==q['id'] for x in profile_fact_questions(updated)))
 
     def test_equivalent_cache_names_reuse_verified_rows_and_owner_corrections(self):
         e=event(programme='3 years Dance & Performing Arts Diploma',campus='unknown')
@@ -96,28 +90,21 @@ class ProfileCompletionTest(unittest.TestCase):
         old['style_metadata']['jazz']['locked']=True; old['tiers']['jazz']='C'
         self.assertEqual(institution_for(research_reference(e),[old,good])['tiers']['jazz'],'C')
 
-    def test_programme_and_school_answers_remain_bound_to_the_same_credit(self):
-        e=event(style='unknown',institution='unknown',programme='unknown',training_stage='unknown')
-        f=facts([e]); questions=profile_fact_questions(f)
+    def test_missing_school_data_is_one_short_question_at_a_time(self):
+        f=facts([event(style='unknown',institution='unknown',programme='unknown',training_stage='unknown')])
         values={'training_stage':'Graduated','institution':'Example Arts','programme':'Professional Dance Diploma'}
-        answers=[{'id':q['id'],'answer':values[q['id'].rsplit(':',1)[-1]]} for q in reversed(questions)]
-        updated,n=apply_fact_answers(f,answers)
-        self.assertEqual(n,len(questions))
-        remaining=profile_fact_questions(updated)
-        self.assertEqual(len(remaining),1)
-        completed,n=apply_fact_answers(updated,[{'id':remaining[0]['id'],'answer':'Professional Dance Diploma'}])
-        self.assertEqual(n,1)
-        self.assertEqual(completed['events'][0]['programme'],'Professional Dance Diploma')
-        self.assertEqual(profile_fact_questions(completed),[])
+        for field in ('training_stage','institution','programme'):
+            questions=profile_fact_questions(f)
+            self.assertEqual(len(questions),1)
+            self.assertTrue(questions[0]['id'].endswith(':'+field))
+            f,n=apply_fact_answers(f,[{'id':questions[0]['id'],'answer':values[field]}])
+            self.assertEqual(n,1)
+        self.assertEqual(f['events'][0]['programme'],'Professional Dance Diploma')
+        self.assertEqual(profile_fact_questions(f),[])
 
-    def test_multiple_styles_share_the_same_confirmed_contract_dates(self):
-        e=event(kind='professional',style='unknown',start_date='unknown',end_date='unknown')
-        f=facts([e]); questions=profile_fact_questions(f)
-        values={'style':'Jazz, Commercial','start_date':'2024-01-01','end_date':'2025-01-01'}
-        answers=[{'id':q['id'],'answer':values[q['id'].rsplit(':',1)[-1]]} for q in questions]
-        updated,n=apply_fact_answers(f,answers)
-        self.assertEqual(n,3)
-        self.assertTrue(all(e['start_date']=='2024-01-01' and e['end_date']=='2025-01-01' for e in updated['events']))
+    def test_missing_contract_dates_do_not_create_a_credit_interview(self):
+        f=facts([event(kind='professional',style='unknown',start_date='unknown',end_date='unknown')])
+        self.assertFalse(any(q['id'].endswith((':style',':start_date',':end_date',':performing')) for q in profile_fact_questions(f)))
 
     def test_cached_curriculum_revalidation_does_not_search_web_again(self):
         import institution_research as research
@@ -164,9 +151,9 @@ class ProfileCompletionTest(unittest.TestCase):
         assessment={'version':'career-dna-v1','status':'current','facts_status':'source_checked','facts':f,'styles':[]}
         store=Mock(); store.get_evidence_assessment.return_value=assessment; store.list_opportunity_dnas.return_value=[]
         dna={'identity':{'age':25,'gender':'female','nationality':'British','location':'London'},'eligibility':{'work_rights':'UK'},'preferences':{'availability':'Available now','relocation_preferences':'Yes, internationally','contract_preferences':['Paid company contract'],'preferred_countries':['Worldwide'],'location_priority':'Flexible preference'}}
-        self.assertEqual(api._private_fact_questions('user',dna,store),[])
+        self.assertNotIn('Jazz', next(q['options'] for q in api._private_fact_questions('user',dna,store) if q['id']=='all_disciplines'))
         f['abilities']=[]; f['events'][0]['style']='jazz'
-        self.assertEqual(api._private_fact_questions('user',dna,store),[])
+        self.assertNotIn('Jazz', next(q['options'] for q in api._private_fact_questions('user',dna,store) if q['id']=='all_disciplines'))
 
 
 if __name__=='__main__': unittest.main()

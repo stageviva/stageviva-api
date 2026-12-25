@@ -39,6 +39,7 @@ from pwdlib import PasswordHash
 
 from artist_intelligence import analyse_artist, enrich_artist_dna
 import apple_billing
+from profile_setup import apply_basic, nationalities, language_names, limit_questions, record_followups, save_intake, read_intake, intake_key
 from artist_profile import age_from_birth, known_age, normalise_gender, normalise_profile, experience_id, performer_skill_edits
 from ai_safety import AIRequestsDisabledError, require_ai_requests_enabled
 import institution_research
@@ -1163,8 +1164,10 @@ def _matching_profile_questions(artist_dna: dict[str, Any]) -> list[dict[str, An
             "id": "gender", "question": "Which gender should we use when matching gender-specific roles?",
             "type": "single_select", "options": ["Male", "Female", "Non-binary", "Prefer not to say"],
         })
-    if _is_missing(identity.get("nationality")):
-        questions.append({"id": "nationality", "question": "What is your nationality?", "type": "text"})
+    if not nationalities(identity):
+        questions.append({"id": "nationality", "question": "Which nationalities do you hold?", "type": "country_select"})
+    if not language_names(artist_dna):
+        questions.append({"id": "languages", "question": "Which languages do you speak?", "type": "language_select"})
     if _is_missing(identity.get("location")):
         questions.append({"id": "current_location", "question": "Where are you currently based?", "type": "text"})
     if _is_missing(eligibility.get("work_rights")) and _is_missing(eligibility.get("visa_status")):
@@ -1196,12 +1199,12 @@ def _matching_profile_questions(artist_dna: dict[str, Any]) -> list[dict[str, An
             "type": "multi_select", "options": ["Paid company contract", "Freelance/project work", "Apprenticeship or trainee role", "Cruise/resort contract", "Commercial or screen work"],
         })
     unresolved = [entry for entry in artist_dna.get("career", {}).get("unclassified_performances", []) if isinstance(entry, dict) and not entry.get("classification_deferred")]
-    for entry in unresolved[:3]:
+    for entry in unresolved[:1]:
         if isinstance(entry, dict):
             label = " - ".join(str(entry.get(k) or "").strip() for k in ("organisation", "role", "start_date") if entry.get(k))
             questions.append({"id": f"performance_kind:{experience_id(entry)}",
-                              "question": f"Was this professional work or a student performance? {label}",
-                              "type": "single_select", "options": ["Professional work", "Student performance", "Not sure"]})
+                              "question": f"Was your work in {label[:65]} paid?",
+                              "type": "single_select", "options": ["Yes", "No"]})
     deferred = set(artist_dna.get("profile_question_deferred", []))
     return [q for q in questions if q["id"] not in deferred]
 
@@ -1212,9 +1215,15 @@ def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) 
     preferences = dna.get("preferences", {})
     if assessment.get("version") == "career-dna-v1":
         from profile_fact_rules import cv_style_evidence, role_styles
-        has_cv_styles = bool(cv_style_evidence(assessment.get("facts", {}))) or any(role_styles(e) for e in assessment.get("facts", {}).get("events", []))
-        if not dna.get("disciplines_reviewed") and not has_cv_styles and not any(r.get("score") is not None for r in assessment.get("styles", [])):
-            base.append({"id": "all_disciplines", "question": "Which disciplines do you train or perform in? Include those missing from your CV.", "type": "multi_select", "options": ["Ballet", "Contemporary", "Jazz", "Commercial", "Urban dance", "Ballroom and Latin", "Tap", "Acting", "Singing"]})
+        from career_dna import discipline
+        known_styles = set(cv_style_evidence(assessment.get("facts", {})))
+        known_styles.update(discipline(r.get("discipline")) for r in dna.get("disciplines", []) if isinstance(r, dict))
+        known_styles.update(r.get("style") for r in assessment.get("styles", []) if r.get("score") is not None)
+        known_styles.update(style for e in assessment.get("facts", {}).get("events", []) for style in role_styles(e))
+        from profile_setup import STYLE_NAMES
+        other_styles = [name for name, style in STYLE_NAMES.items() if style not in known_styles]
+        if not dna.get("disciplines_reviewed") and other_styles:
+            base.append({"id": "all_disciplines", "question": "Any other styles you feel strong in, train or perform in?", "type": "multi_select", "options": [*other_styles, "No other styles"]})
         if not preferences.get("preferred_countries") and not preferences.get("geography_deferred"):
             base.append({"id": "preferred_countries", "question": "Which countries would you like to work in? Separate names with commas, or write Worldwide or Prefer not to say.", "type": "text"})
         if preferences.get("preferred_countries") and not preferences.get("location_priority"):
@@ -1244,8 +1253,8 @@ def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) 
         essential = [q for q in factual if q["id"].rsplit(":", 1)[-1] in {"kind", "training_stage", "institution", "programme"}]
         details = [q for q in factual if q not in essential]
         questions = [*essential, *base, *details]
-        return questions[:4] if assessment.get("version") == "career-dna-v1" else [*base, *profile_fact_questions(assessment["facts"])]
-    return base
+        return limit_questions(questions, dna)
+    return limit_questions(base, dna)
 
 
 def _artist_dna_with_profile_questions(artist_dna: dict[str, Any], extra_questions: list[dict] | None = None) -> dict[str, Any]:
@@ -1258,7 +1267,7 @@ def _artist_dna_with_profile_questions(artist_dna: dict[str, Any], extra_questio
     enriched.pop(NUMERIC_STYLE_FIELD, None)
     enriched.pop(FACTS_FIELD, None)
     intelligence = enriched.setdefault("intelligence", {})
-    generated = _matching_profile_questions(enriched) if extra_questions is None else extra_questions
+    generated = limit_questions(_matching_profile_questions(enriched), enriched) if extra_questions is None else extra_questions
     intelligence["questions_to_ask"] = [item["question"] for item in generated]
     intelligence["profile_questions"] = generated
     return enriched
@@ -1669,6 +1678,7 @@ def _analyse_uploaded_cv_in_background(user_id: str, cv_path: str) -> None:
         _mark_headshot_checked(user_id)
         storage.upsert_artist_for_user(user_id, artist_dna)
         storage.mark_cv_profile_ready(user_id)
+        save_intake(storage, user_id)
         # A long public-profile response can omit private evidence rows. Audit
         # that gap separately without delaying or rewriting the public profile.
         if scoring_backfill.artist_audit_needed(artist_dna):
@@ -1955,6 +1965,13 @@ def _apply_profile_answers_locally(
             updated.setdefault("profile_question_deferred", []).append(question)
             applied += 1
             continue
+        if question in {"nationality", "languages", "all_disciplines"}:
+            updated = apply_basic(updated, question, item.get("answer", item.get("value", value)))
+            identity = updated.setdefault("identity", {})
+            eligibility = updated.setdefault("eligibility", {})
+            preferences = updated.setdefault("preferences", {})
+            applied += 1
+            continue
         if question.startswith("match_fact:"):
             _, category, name = question.split(":", 2)
             if category not in {"capability", "experience", "height", "age", "gender", "work_rights", "residence", "citizenship", "availability", "other"}:
@@ -1988,16 +2005,6 @@ def _apply_profile_answers_locally(
                     identity["gender"] = fact
                 elif category == "availability":
                     _confirm_availability(preferences, fact)
-        elif question == "all_disciplines":
-            from career_dna import discipline
-            names = {"Ballet": "classical_ballet", "Contemporary": "contemporary", "Jazz": "jazz", "Commercial": "commercial", "Urban dance": "urban_dance", "Ballroom and Latin": "ballroom_latin", "Tap": "tap", "Acting": "acting", "Singing": "singing"}
-            existing = {discipline(r.get("discipline")) for r in updated.get("disciplines", [])}
-            for name in value.split(","):
-                style = names.get(name.strip())
-                if style and style not in existing:
-                    updated.setdefault("disciplines", []).append({"discipline": style, "level": "unknown", "confidence": "unknown", "evidence": ["Performer-confirmed discipline; preparation not yet assessed"]})
-                    existing.add(style)
-            updated["disciplines_reviewed"] = True
         elif question == "preferred_countries":
             if value.casefold() == "prefer not to say":
                 preferences["geography_deferred"] = True
@@ -2009,7 +2016,10 @@ def _apply_profile_answers_locally(
                 raise ValueError("Choose how important location is to you.")
             preferences["location_priority"] = choices[value]
         elif question in {"nationality", "what is your nationality?"}:
-            identity["nationality"] = value
+            updated = apply_basic(updated, "nationality", value)
+            identity = updated.setdefault("identity", {})
+            eligibility = updated.setdefault("eligibility", {})
+            preferences = updated.setdefault("preferences", {})
         elif question in {"gender", "which gender should we use when matching gender-specific roles?"}:
             identity["gender"] = _normalise_gender(value)
         elif question in {"date_of_birth", "date of birth", "what is your date of birth?"}:
@@ -2048,7 +2058,10 @@ def _apply_profile_answers_locally(
             entry = next((row for row in entries if experience_id(row) == identifier), None)
             if entry is None:
                 continue
-            if value == "Not sure":
+            if value in {"Yes", "No"}:
+                entry["paid"] = value == "Yes"
+                entry["classification_deferred"] = True
+            elif value == "Not sure":
                 entry["classification_deferred"] = True
             elif value in {"Professional work", "Student performance"}:
                 kind = "professional" if value == "Professional work" else "student"
@@ -2078,6 +2091,11 @@ def update_artist_dna(payload: ArtistDNAUpdateRequest, user: CurrentUser, storag
         if section in payload.updates:
             updated_dna[section] = performer_skill_edits(artist["dna"].get(section), payload.updates[section], name_field)
     supplied_identity = payload.updates.get("identity", {})
+    if isinstance(supplied_identity, dict) and ("nationalities" in supplied_identity or "nationality" in supplied_identity):
+        from profile_setup import values
+        selected = values(supplied_identity.get("nationalities", supplied_identity.get("nationality")))
+        updated_dna.setdefault("identity", {}).update(nationalities=selected, nationality=", ".join(selected))
+        updated_dna["matching_facts"] = {key: value for key, value in updated_dna.get("matching_facts", {}).items() if not key.startswith("citizenship:")}
     if isinstance(supplied_identity, dict) and not _is_missing(supplied_identity.get("date_of_birth")) and _age_from_date_of_birth(supplied_identity["date_of_birth"]) is None:
         raise HTTPException(status_code=422, detail="Please enter a valid date of birth in the past.")
     preference_updates = payload.updates.get("preferences")
@@ -2099,6 +2117,7 @@ def answer_artist_questions(
     if not artist:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Artist DNA yet.")
     try:
+        allowed_followups = _private_fact_questions(user["id"], artist["dna"], storage)
         updated_dna, locally_applied = _apply_profile_answers_locally(artist["dna"], payload.answers)
         assessment = storage.get_evidence_assessment("artist", user["id"], artist["dna"])
         updated_facts, fact_answers = apply_fact_answers(assessment["facts"], payload.answers) if assessment["status"] == "current" else ({}, 0)
@@ -2106,6 +2125,7 @@ def answer_artist_questions(
             updated_dna = normalise_profile(sync_confirmed_credits(updated_dna, updated_facts))
             storage.save_scoring_facts("artist", user["id"], updated_facts, updated_dna)
         if locally_applied or fact_answers:
+            record_followups(updated_dna, payload.answers, allowed_followups)
             # These answers include availability, contract preferences and
             # gender, all of which can change which opportunities are suitable.
             outcome = _store_artist_and_refresh_cached_guards(user["id"], updated_dna, storage)
@@ -2118,6 +2138,24 @@ def answer_artist_questions(
             detail=f"Artist DNA update failed: {error}",
         ) from error
     return {"artist_dna": _artist_dna_with_profile_questions(updated_dna, _private_fact_questions(user["id"], updated_dna, storage)), **outcome}
+
+
+@app.get("/me/cv/profile-basics")
+def get_cv_profile_basics(user: CurrentUser, storage: Storage) -> dict:
+    return {"answers": read_intake(storage, user["id"]).get("saved", {})}
+
+
+@app.post("/me/cv/profile-basics")
+def save_cv_profile_basics(payload: ArtistDNAAnswersRequest, user: CurrentUser, storage: Storage) -> dict:
+    try:
+        answers = save_intake(storage, user["id"], payload.answers)
+        artist = storage.get_artist_for_user(user["id"])
+        job = storage.get_cv_analysis(user["id"])
+        if artist and (not job or job["status"] != "processing"):
+            _store_artist_and_refresh_cached_guards(user["id"], artist["dna"], storage)
+        return {"answers": answers}
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.post("/me/cv", status_code=status.HTTP_202_ACCEPTED)
@@ -2173,6 +2211,8 @@ async def upload_cv(
             detail=f"You've used {used} of {limit} CV uploads this month. Your allowance resets next month.",
         )
     if outcome == "started":
+        storage.connection.execute("DELETE FROM app_settings WHERE key=?", (intake_key(user["id"]),))
+        storage.connection.commit()
         background_tasks.add_task(_analyse_uploaded_cv_in_background, user["id"], str(cv_path))
     return {
         "status": job["status"], "started_at": job["started_at"],

@@ -71,7 +71,7 @@ def question(field, event):
         "training_stage": (f"What training have you completed in {str(event.get('style', '')).replace('_', ' ')}?" if event.get("kind") == "listed" else f"Which stage did you complete at {label}?", "single_select", TRAINING_OPTIONS),
         "institution": ("Where did you complete this training?", "text", None),
         "programme": (f"Which course did you attend at {label}?", "text", None),
-        "kind": (f"Was {label} professional work or a student performance?", "single_select", KIND_OPTIONS),
+        "kind": (f"Was your work in {label} paid?", "single_select", ["Yes", "No"]),
         "style": (f"Which {'dance styles' if role_styles(event) else 'styles'} did you perform in {label}?", "multi_select", STYLE_OPTIONS[:7] if role_styles(event) else STYLE_OPTIONS),
         "paid": (f"Was your work in {label} paid?", "single_select", ["Yes", "No"]),
         "performing": (f"Did you perform on stage or screen in {label}?", "single_select", ["Yes", "No"]),
@@ -79,4 +79,4 @@ def question(field, event):
         "end_date": (f"When did your work in {label} end?", "text", None),
     }
     text, kind, options = rules[field]
-    return {"question": text, "type": kind, **({"options": [*options, "Prefer not to say"]} if options else {})}
+    return {"question": text, "type": kind, **({"options": options if field in {"kind", "paid"} else [*options, "Prefer not to say"]} if options else {})}

@@ -463,7 +463,6 @@ ARTIST_SCHEMA = _object({
 
     "languages": {
         "type": "array",
-        "maxItems": 6,
         "items": LANGUAGE_ITEM,
     },
 

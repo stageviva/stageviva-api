@@ -64,7 +64,7 @@ def artist_fact(artist, assessment, condition):
         location = value(artist, "identity", "location")
         return location.split(",")[-1].strip() if isinstance(location, str) and norm(location) not in {"unknown", "not specified", ""} else None
     if category == "citizenship":
-        country = value(artist, "identity", "citizenship")
+        country = value(artist, "identity", "citizenship") or value(artist, "identity", "nationalities")
         return country if country else None
     if category == "work_rights":
         rights = value(artist, "eligibility", "work_rights")

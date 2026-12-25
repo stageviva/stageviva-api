@@ -1,31 +1,26 @@
-# Catálogo de preguntas del perfil
+# Preguntas del perfil: dos fases breves
 
-Aplicado a los datos que faltan después de leer el CV. Las puntuaciones no se preguntan ni se muestran al bailarín. Los datos conocidos se conservan; una respuesta sobre un crédito no se aplica automáticamente a todos los demás.
+## Mientras se lee el CV
 
-| Si falta… | Pregunta | Respuesta |
-|---|---|---|
-| Escuela de una formación declarada | ¿Dónde hiciste esta formación? | Texto |
-| Programa concreto | ¿Qué curso hiciste en [escuela]? | Texto |
-| Etapa alcanzada | ¿Qué etapa completaste en [escuela]? | Básica, intermedia, profesional inicial, profesional avanzada, graduado/a, prefiero no decirlo |
-| Si un crédito fue profesional o estudiantil | ¿[Producción] fue trabajo profesional o una actuación de estudiante? | Profesional remunerado, profesional no remunerado, estudiante, docencia/no actuación, prefiero no decirlo |
-| Género de una actuación concreta que realmente sigue desconocido | ¿Qué estilos interpretaste en [producción]? | Selección múltiple: ballet, contemporáneo, jazz, comercial, urbano, ballroom/latinos, tap, actuar, canto |
-| Solo la parte de danza de un crédito que ya dice cantante/actor | ¿Qué estilos de danza interpretaste en [producción]? | Selección múltiple de las siete familias de danza; conservar canto/actuación conocidos |
-| Inicio de un contrato sin ninguna fecha legible | ¿Cuándo empezó tu trabajo en [producción]? | Fecha; se conservan los años/meses ya indicados en el CV sin exigir precisión inventada |
-| Final de un contrato sin ninguna fecha legible | ¿Cuándo terminó tu trabajo en [producción]? | Fecha o Present; se puede omitir |
-| Ninguna disciplina identificada en CV ni currículo | ¿Qué disciplinas entrenas o interpretas? | Selección múltiple de las nueve familias |
-| Lugar actual, nacionalidad o permisos de trabajo | Pregunta específica del dato faltante | Texto u opciones existentes; no inferir nacionalidad del idioma, nombre o apariencia |
-| Disponibilidad, movilidad o contratos deseados | Pregunta específica de preferencia | Opciones existentes; no repetir preferencias ya dadas |
-| Idioma, partnering u otro requisito material | Pregunta sobre ese requisito, solo si una oportunidad relevante lo necesita | Opciones correspondientes; no volver a preguntar aptitudes ya documentadas |
+Hasta cinco preguntas opcionales: estilos, idiomas, nacionalidades, fecha de nacimiento y disponibilidad. Si ya está en el CV, se puede omitir la pregunta o toda esta fase. Cada respuesta se guarda en el servidor; se aplica cuando exista el perfil, incluso si se responde justo antes o después de terminar la extracción. No dispara una nueva llamada de IA.
 
-Reglas:
+## Después de leer el CV y la escuela
 
-- No preguntar por los estilos de un diploma multidisciplinar cuando corresponde investigarlos en su currículo. Si falta escuela, curso o etapa, preguntar ese dato primero.
-- No generar preguntas de actuación para credenciales docentes.
-- No pegar párrafos del CV en la pregunta: usar un nombre breve de escuela o producción.
-- Priorizar formación/clasificación pendiente y datos prácticos del perfil antes de detalles opcionales de créditos; mostrar tandas de hasta cuatro preguntas.
-- «Prefiero no decirlo» es exclusivo en selección múltiple.
-- «Continuar más tarde» guarda las respuestas ya escritas.
-- Reconocer estilos y especialidades marcados con * como evidencia del CV; no convertir una habilidad listada en un nivel sin base formativa o profesional.
-- Los cambios de edad y los tiempos de carga de matches quedan expresamente fuera de esta entrega.
+Máximo cinco respuestas de seguimiento en total para ese perfil, también al regresar otro día; no se encadenan tandas. Se usa primero el CV y el currículo verificado. Solo se pregunta por datos desconocidos o ambiguos.
 
-Implementación: profile_fact_rules.py, evidence_scoring.py y api.py. Esta lista se puede ampliar o ajustar con el propietario sin pedir al usuario que puntúe su propia capacidad.
+| Falta o duda real | Pregunta / opciones |
+|---|---|
+| Remuneración de un crédito dudoso | ¿Tu trabajo en [producción] fue remunerado? Sí / No. Como máximo un crédito; no se repite por cada trabajo. Un No NO convierte automáticamente un trabajo profesional en estudiantil. |
+| Escuela, programa o etapa que no puede leerse | Una pregunta breve sobre el dato concreto. Como máximo una aclaración de formación durante este seguimiento; otros datos se pueden editar en el perfil. |
+| Otros estilos no identificados | ¿Hay otros estilos en los que te sientas fuerte, entrenes o actúes? Selección múltiple de las familias aún no conocidas; opción Ningún otro estilo. Nunca preguntar estilos producción por producción. |
+| Nacionalidades | Selector múltiple de países con bandera, orden alfabético y búsqueda. No preguntar si ya aparece en el CV. |
+| Idiomas | Selector múltiple alfabético con búsqueda; permite añadir idiomas que no estén en la lista. No asigna fluidez por seleccionar un idioma. |
+| Ubicación, disponibilidad, movilidad, permisos y otros requisitos relevantes | Preguntar solo si falta el dato, dentro del mismo máximo de cinco. |
+
+## Edición
+
+Se pueden añadir nacionalidades e idiomas sin un límite artificial de cantidad y eliminar cada uno con ×. Se conservan la evidencia y el nivel de idioma ya extraídos para los idiomas que se mantienen. Eliminar todos deja la lista vacía. La nacionalidad no concede automáticamente permisos de trabajo.
+
+Las disciplinas autodeclaradas no crean por sí solas una puntuación: siguen necesitando evidencia de formación o experiencia. Las puntuaciones continúan privadas para administración. Las preguntas no muestran notas numéricas.
+
+La corrección del cálculo de edad y los tiempos de matches siguen pendientes, fuera de esta entrega. No se activa globalmente el nuevo motor numérico ni se lanza un análisis masivo.

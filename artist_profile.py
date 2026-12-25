@@ -125,6 +125,10 @@ def normalise_profile(artist: dict[str, Any], cv_text: str | None = None, today:
         preferences["contract_preferences"] = [role for role in target_roles if isinstance(role, str) and re.search(r"\b(apprentice\w*|trainee\w*|internship\w*|contract\w*|freelance|cruise|commercial|screen work)\b", role, re.I)]
     identity = result.setdefault("identity", {})
     identity["gender"] = normalise_gender(identity.get("gender"))
+    from profile_setup import nationalities
+    if "nationalities" in identity:
+        identity["nationalities"] = nationalities(identity)
+        identity["nationality"] = ", ".join(identity["nationalities"])
     if cv_text is not None:
         # Read labelled source facts after AI extraction, rather than trusting an inferred age.
         match = re.search(r"\b(?:date\s+of\s+birth|birth\s*date|d\.?o\.?b\.?|born)\s*[:\-]?\s*([^\n|;]+)", cv_text, re.I)

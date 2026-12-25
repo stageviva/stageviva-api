@@ -239,7 +239,7 @@ class FactualQuestionsTest(unittest.TestCase):
         questions = profile_fact_questions(f)
         self.assertEqual(len(questions), 1)
         self.assertTrue(questions[0]["id"].endswith(":paid"))
-        self.assertIn("Prefer not to say", questions[0]["options"])
+        self.assertEqual(questions[0]["options"], ["Yes", "No"])
         self.assertNotIn("score", json.dumps(questions))
         updated, count = apply_fact_answers(f, [{"id": questions[0]["id"], "answer": "Yes"}])
         self.assertEqual(count, 1)
@@ -253,11 +253,12 @@ class FactualQuestionsTest(unittest.TestCase):
         self.assertIsNone(updated["events"][0]["paid"])
         self.assertEqual(profile_fact_questions(updated), [])
 
-    def test_unknown_job_styles_are_added_separately_and_do_not_relabel_known_style(self):
+    def test_unknown_job_styles_do_not_create_per_production_questions(self):
         f = facts([event("unknown", "professional"), event("classical_ballet", "professional")])
-        question = next(q for q in profile_fact_questions(f) if q["id"].endswith(":style"))
-        updated, _ = apply_fact_answers(f, [{"id": question["id"], "answer": "Contemporary, Jazz"}])
-        self.assertEqual({r["style"] for r in updated["events"]}, {"classical_ballet", "contemporary", "jazz"})
+        self.assertFalse(any(q['id'].endswith(':style') for q in profile_fact_questions(f)))
+        updated, count = apply_fact_answers(f, [{"id": "scoring_fact:forged:style", "answer": "Contemporary, Jazz"}])
+        self.assertEqual(count, 0)
+        self.assertEqual(updated, f)
 
     def test_forged_question_or_another_credit_token_cannot_change_private_facts(self):
         f = facts([event()])
