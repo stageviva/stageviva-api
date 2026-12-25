@@ -68,7 +68,7 @@ def needs_credit_styles(event):
 def question(field, event):
     label = credit_label(event)
     rules = {
-        "training_stage": (f"Which stage did you complete at {label}?", "single_select", TRAINING_OPTIONS),
+        "training_stage": (f"What training have you completed in {str(event.get('style', '')).replace('_', ' ')}?" if event.get("kind") == "listed" else f"Which stage did you complete at {label}?", "single_select", TRAINING_OPTIONS),
         "institution": ("Where did you complete this training?", "text", None),
         "programme": (f"Which course did you attend at {label}?", "text", None),
         "kind": (f"Was {label} professional work or a student performance?", "single_select", KIND_OPTIONS),

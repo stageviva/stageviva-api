@@ -138,6 +138,25 @@ class ProfileCompletionTest(unittest.TestCase):
         self.assertTrue(result[0]['context_confirmed']); self.assertEqual(result[0]['training_depth'],'substantial')
         self.assertEqual(result[0]['confidence'],'limited')
         self.assertTrue(result[0]['verification']['reused_cached_sources'])
+        mixed=copy.deepcopy(metadata)
+        mixed[0]['sources'].insert(0,{'url':url,'quote':'Example Arts provides established professional arts training.'})
+        self.assertEqual(cached_programme_pages(name,mixed)[url]['retrieval_method'],'hosted_web_citation')
+
+    def test_cv_styles_and_aggregate_labels_do_not_become_fake_missing_training(self):
+        import tempfile
+        from storage import StageVivaStorage
+        with tempfile.TemporaryDirectory() as folder:
+            store=StageVivaStorage(folder+'/db.sqlite')
+            f=facts([event(style='unknown')]); f['abilities']=[{'name':'jazz','present':True,'evidence':['Jazz*']}]
+            dna={'disciplines':[{'discipline':'musical_theatre'},{'discipline':'jazz'}]}
+            store.save_scoring_facts('artist','user',f,dna)
+            a=store.get_evidence_assessment('artist','user',dna)
+            self.assertFalse(any(e.get('id','').startswith('self-listed') for e in a['facts']['events']))
+            dna['disciplines'].append({'discipline':'tap'})
+            a=store.get_evidence_assessment('artist','user',dna)
+            self.assertTrue(any(e.get('id')=='self-listed-tap' for e in a['facts']['events']))
+            self.assertTrue(any('tap' in q['question'] for q in profile_fact_questions(a['facts'])))
+            store.close()
 
     def test_known_cv_styles_do_not_trigger_a_global_repeat_question(self):
         import api

@@ -508,6 +508,9 @@ def cached_programme_pages(name, metadata):
             if not key or not 12 <= len(text) <= 1800:
                 continue
             page = pages.setdefault(key, {"url": key, "text": "", "retrieval_method": source.get("retrieval_method", "direct_page"), "provider_response_id": source.get("provider_response_id")})
+            if source.get("summary") or source.get("retrieval_method") == "hosted_web_citation":
+                page["retrieval_method"] = "hosted_web_citation"
+                page["provider_response_id"] = source.get("provider_response_id") or page.get("provider_response_id")
             if text not in page["text"] and len(page["text"]) < 20000:
                 page["text"] += ("\n" if page["text"] else "") + text
     if not any(all(qualification_terms(q) <= qualification_terms(page["text"]) for q in qualifiers) for page in pages.values()):

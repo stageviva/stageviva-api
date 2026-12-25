@@ -2119,6 +2119,11 @@ class StageVivaStorage:
             # Adding a self-reported style never invalidates unrelated CV evidence.
             current = {style_key(r.get("discipline")) for r in document.get("disciplines", []) if isinstance(r, dict)} - {"", "unknown"}
             known = {style_key(e.get("style")) for e in facts.get("events", [])}
+            if facts.get("engine_version") == "career-dna-v1":
+                from career_dna import discipline
+                from profile_fact_rules import cv_style_evidence
+                current = {discipline(s) for s in current} - {None}
+                known = {discipline(s) for s in known} | set(cv_style_evidence(facts))
             for style in sorted(current - known):
                 facts.setdefault("events", []).append({"id": f"self-listed-{style}", "kind": "listed", "style": style,
                     "institution": "unknown", "evidence": ["Performer-listed style; training and experience not yet confirmed"]})
