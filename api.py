@@ -757,6 +757,13 @@ def source_status(admin: AdminUser, storage: Storage) -> dict[str, Any]:
     }
 
 
+@app.get("/public/activity")
+def public_catalogue_activity(storage: Storage, response: Response) -> dict[str, Any]:
+    from public_activity import weekly_activity
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return weekly_activity(storage)
+
+
 @app.post("/auth/register", status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, storage: Storage) -> dict[str, Any]:
     if _lovable_auth_enabled():
