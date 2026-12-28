@@ -3,7 +3,7 @@ import copy
 import json
 from datetime import date, datetime, timezone
 
-BASIC_IDS = {"all_disciplines", "nationality", "languages", "date_of_birth", "availability", "contract_preferences", "work_location_scope"}
+BASIC_IDS = {"all_disciplines", "nationality", "languages", "date_of_birth", "availability", "contract_preferences", "work_location_scope", "gender"}
 WORK_TYPES = {"Company contracts", "Musical theatre", "Commercial & screen work", "Cruise & resort contracts", "Apprenticeships / trainee positions", "Agency representation", "I'm open to different options"}
 LOCATION_SCOPES = {"near_home": "Prefer work near my current location", "current_country": "Prefer work in my current country", "anywhere": "Open to working abroad"}
 STYLE_NAMES = {"Ballet": "classical_ballet", "Contemporary": "contemporary", "Jazz": "jazz", "Commercial": "commercial", "Urban dance": "urban_dance", "Ballroom and Latin": "ballroom_latin", "Tap": "tap", "Acting": "acting", "Singing": "singing"}
@@ -54,6 +54,17 @@ def apply_basic(document, identifier, raw):
         identity["nationalities"] = values(raw)
         identity["nationality"] = ", ".join(identity["nationalities"])
         result["matching_facts"] = {key: value for key, value in result.get("matching_facts", {}).items() if not key.startswith("citizenship:")}
+    elif identifier == "gender":
+        from artist_profile import normalise_gender
+        if str(raw).strip().casefold() not in {"male", "female", "non-binary", "prefer not to say"}:
+            raise ValueError("Choose one of the listed gender options.")
+        identity["gender"] = normalise_gender(raw)
+        deferred = set(result.get("profile_question_deferred", []))
+        if str(raw).strip().casefold() == "prefer not to say":
+            deferred.add("gender")
+        else:
+            deferred.discard("gender")
+        result["profile_question_deferred"] = sorted(deferred)
     elif identifier == "languages":
         result["languages"] = language_rows(values(raw), result.get("languages"))
     elif identifier == "date_of_birth":
@@ -114,6 +125,9 @@ def intake_suggestions(document):
     result = {}
     if nationalities(identity):
         result["nationality"] = nationalities(identity)
+    gender_labels = {"male":"Male", "female":"Female", "non_binary":"Non-binary"}
+    if identity.get("gender") in gender_labels:
+        result["gender"] = gender_labels[identity["gender"]]
     if born := birth_date(identity.get("date_of_birth")):
         result["date_of_birth"] = born.isoformat()
     availability = str(document.get("preferences", {}).get("availability", "")).strip()

@@ -10,6 +10,19 @@ from storage import StageVivaStorage
 
 
 class OnboardingPreferencesTest(unittest.TestCase):
+    def test_gender_is_confirmed_or_declined_without_inference(self):
+        doc = apply_basic({}, 'gender', 'Female')
+        self.assertEqual(doc['identity']['gender'], 'female')
+        self.assertEqual(intake_suggestions(doc)['gender'], 'Female')
+        declined = apply_basic(doc, 'gender', 'Prefer not to say')
+        self.assertEqual(declined['identity']['gender'], 'unknown')
+        self.assertIn('gender', declined['profile_question_deferred'])
+        self.assertNotIn('gender', intake_suggestions(declined))
+        restored = apply_basic(declined, 'gender', 'Male')
+        self.assertNotIn('gender', restored['profile_question_deferred'])
+        self.assertNotIn('gender', intake_suggestions({'identity':{'name':'Maya'}}))
+        with self.assertRaises(ValueError): apply_basic({}, 'gender', 'inferred')
+
     def artist(self):
         doc = {'identity': {'name':'Test performer', 'location':'London, United Kingdom'}}
         doc = apply_basic(doc, 'contract_preferences', '["Company contracts"]')
