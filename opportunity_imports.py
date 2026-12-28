@@ -9,7 +9,7 @@ import re
 import sqlite3
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -49,6 +49,8 @@ def import_failure(error: Exception) -> tuple[str, str]:
         return "analysis_access_error", "The analysis service could not be accessed. Your input is saved; the server configuration needs checking."
     if status == 429:
         return "analysis_rate_limited", "The analysis service is temporarily unavailable or its usage limit was reached. Your input is saved."
+    if isinstance(status, int) and status >= 500:
+        return "analysis_unavailable", "The analysis service is temporarily unavailable. Your input is saved."
     if "timeout" in type(error).__name__.lower():
         return "analysis_timeout", "The analysis service did not finish in time. Your input is saved."
     if status == 400:
@@ -189,6 +191,15 @@ class ImportQueue:
                         raise
         self.db.commit()
 
+        for column, definition in (("retry_after", "REAL NOT NULL DEFAULT 0"), ("retry_count", "INTEGER NOT NULL DEFAULT 0")):
+            if column not in {row[1] for row in self.db.execute("PRAGMA table_info(opportunity_imports)")}:
+                try:
+                    self.db.execute(f"ALTER TABLE opportunity_imports ADD COLUMN {column} {definition}")
+                except sqlite3.OperationalError:
+                    if column not in {row[1] for row in self.db.execute("PRAGMA table_info(opportunity_imports)")}:
+                        raise
+        self.db.commit()
+
         self.db.execute("""CREATE TABLE IF NOT EXISTS catalogue_match_jobs (
             opportunity_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
             generation TEXT NOT NULL, status TEXT NOT NULL, updated_at REAL NOT NULL)""")
@@ -265,7 +276,7 @@ class ImportQueue:
         return dict(row) if row else None
 
     def update(self, job_id: str, **values):
-        allowed = {"status", "message", "source_text", "source_kind", "research_json", "reference_url", "opportunity_json", "opportunity_id", "matching_status", "caption", "source_complete", "replacement_hash", "source_reader_version", "failure_code", "failure_stage", "failure_type"}
+        allowed = {"status", "message", "source_text", "source_kind", "research_json", "reference_url", "opportunity_json", "opportunity_id", "matching_status", "caption", "source_complete", "replacement_hash", "source_reader_version", "failure_code", "failure_stage", "failure_type", "retry_after", "retry_count"}
         if not values.keys() <= allowed:
             raise ValueError("Unsupported import update")
         values["updated_at"] = time.time()
@@ -301,6 +312,7 @@ class ImportQueue:
             "caption": job["caption"], "source_complete": bool(job["source_complete"]),
             "screenshot_count": len(json.loads(job["images_json"])),
             "failure_code": job.get("failure_code", ""), "failure_stage": job.get("failure_stage", ""), "failure_type": job.get("failure_type", ""),
+            "retry_after": job.get("retry_after", 0),
         }
 
     def _latest(self, job):
@@ -405,7 +417,7 @@ class ImportQueue:
                         reference_url=reference_url,
                         replacement_hash=replacement_hash,
                         source_text=None if changed else job["source_text"], opportunity_json=None,
-                        failure_code="", failure_stage="", failure_type="")
+                        failure_code="", failure_stage="", failure_type="", retry_after=0, retry_count=0)
             self.db.execute("UPDATE opportunity_imports SET notification_read_at=NULL WHERE id=?", (job_id,))
             self.db.commit()
         else:
@@ -413,6 +425,11 @@ class ImportQueue:
         return self.public(self.get(job_id))
 
     def recover(self):
+        # Only explicitly scheduled transient/budget pauses resume. Historic
+        # failures and uncertain crash-time requests keep their saved state.
+        self.db.execute("""UPDATE opportunity_imports SET status='queued',retry_after=0,
+            message='Resuming the saved analysis.',updated_at=?
+            WHERE status='paused' AND retry_after>0 AND retry_after<=?""", (time.time(), time.time()))
         # Uncertain paid calls are never automatically repeated after a crash.
         cutoff = time.time() - 300
         self.db.execute("""UPDATE opportunity_imports SET status='queued', updated_at=?
@@ -566,9 +583,14 @@ class ImportQueue:
                         replacement_hash="",
                         matching_status="" if reason else "pending",
                         message=f"Saved for review: {reason.replace('_', ' ')}." if reason else "Published. Preparing matches.")
-        except AIRequestsDisabledError:
+        except AIRequestsDisabledError as error:
             self.db.rollback()
-            self.update(job_id, status="paused", message="AI usage is paused or the daily allowance is reached. Retry when it is available.")
+            if "daily" in str(error).lower():
+                tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0).timestamp()
+                self.update(job_id, status="paused", retry_after=tomorrow, failure_code="analysis_allowance_wait",
+                            message="Your input is saved. Analysis will resume automatically when the daily allowance resets.")
+            else:
+                self.update(job_id, status="paused", retry_after=0, message="AI usage is paused. Your input is saved; the server configuration needs checking.")
         except ImportInputError as error:
             self.db.rollback()
             code = (self.get(job_id) or {}).get("failure_code", "")
@@ -579,7 +601,13 @@ class ImportQueue:
             # Provider errors can include signed URLs or private response data.
             code, message = import_failure(error)
             stage = self.get(job_id)["status"]
-            self.update(job_id, status="failed", message=message, failure_code=code, failure_stage=stage, failure_type=type(error).__name__[:80])
+            attempts = int(self.get(job_id).get("retry_count", 0))
+            if code in {"analysis_timeout", "analysis_rate_limited", "analysis_unavailable"} and attempts < 1:
+                self.update(job_id, status="paused", retry_after=time.time()+120, retry_count=attempts+1,
+                            message="A temporary analysis interruption occurred. Your input is saved; retrying automatically in two minutes.",
+                            failure_code=code, failure_stage=stage, failure_type=type(error).__name__[:80])
+            else:
+                self.update(job_id, status="failed", retry_after=0, message=message, failure_code=code, failure_stage=stage, failure_type=type(error).__name__[:80])
 
     def reconcile_reviews(self, authorised):
         """Recheck saved AI results once per policy version, without AI or HTTP.

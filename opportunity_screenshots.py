@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageOps, ImageStat
 
 from artist_intelligence import _extract_image_text as _primary_reader
+from image_work import serial_image_work
 
 
 class ScreenshotReadError(ValueError):
@@ -44,6 +45,7 @@ def screenshot_regions(width: int, height: int) -> list[tuple[int, int, int, int
             for top in range(0, height, step)]
 
 
+@serial_image_work
 def read_screenshot(path: Path, max_characters: int, *, timeout: int = 60) -> str:
     try:
         import pytesseract

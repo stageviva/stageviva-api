@@ -105,8 +105,10 @@ class ExtractionIntegrityTest(unittest.TestCase):
 
     def test_invented_citation_is_rejected_and_diagnosable(self):
         result = self.extract(bad_title_reference=True)
-        self.assertEqual(result["identity"]["title"]["value"], "unknown")
-        self.assertIsNotNone(publication_reason(result))
+        # The invented citation is never accepted. A new conservative title can
+        # instead be derived from an independently supported recruitment quote.
+        self.assertEqual(result["identity"]["title"]["value"], "Dancers")
+        self.assertNotIn("[[S1:L99999]]", result["identity"]["title"]["evidence"])
         self.assertEqual(result["stageviva_review"]["citation_problems"][0]["reason"], "unknown_source_reference")
         self.assertEqual(result["stageviva_review"]["rejected_fields"][0]["proposed_value"], "Ballet company dancers")
 

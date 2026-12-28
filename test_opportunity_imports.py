@@ -381,6 +381,7 @@ class ImportQueueTest(unittest.TestCase):
 
     def test_matching_only_spends_one_new_call_per_iteration_and_resumes_from_cache(self):
         storage = Mock()
+        storage.connection.execute.return_value.fetchone.return_value = None
         storage.list_registered_artists.return_value = [(f"artist-{index}", {"index": index}) for index in range(3)]
         cached = {}
         storage.cached_match.side_effect = lambda artist, oid, signature: cached.get(artist)

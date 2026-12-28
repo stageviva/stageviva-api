@@ -972,7 +972,10 @@ def analyse_opportunity(
 
     reserve_ai_request(OPPORTUNITY_ANALYSIS_MODEL, "opportunity_analysis")
     response = (
-        client or OpenAI(timeout=40, max_retries=1)
+        # Large structured screenshot extractions can take more than 40s.
+        # Give one request enough time instead of silently resending a timed-out
+        # billable extraction through the SDK. The durable inbox keeps its input.
+        client or OpenAI(timeout=120, max_retries=0)
     ).responses.create(
         model=OPPORTUNITY_ANALYSIS_MODEL,
         instructions=ANALYSIS_INSTRUCTIONS + EXTRACTION_INSTRUCTIONS + """

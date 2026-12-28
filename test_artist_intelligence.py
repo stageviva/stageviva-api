@@ -24,7 +24,8 @@ class ArtistDisciplineNormalisationTest(unittest.TestCase):
             with patch("pytesseract.image_to_string", return_value="Training\nRoyal Ballet School") as ocr:
                 text = extract_cv_text(str(path))
             self.assertIn("Royal Ballet School", text)
-            ocr.assert_called_once()
+            self.assertEqual(ocr.call_count, 2)
+            self.assertEqual(ocr.call_args_list[1].kwargs["config"], "--psm 11")
 
     def test_tiny_image_cv_is_rejected(self) -> None:
         with TemporaryDirectory() as directory:

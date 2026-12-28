@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from image_work import serial_image_work
+
 import argparse
 import json
 import os
@@ -188,6 +190,7 @@ def extract_cv_text(
     )
 
 
+@serial_image_work
 def _extract_image_text(path: Path, max_characters: int, *, timeout: int = 0) -> str:
     """Read a photographed or screenshot CV locally with bounded OCR."""
     try:
@@ -241,6 +244,7 @@ def _extract_image_text(path: Path, max_characters: int, *, timeout: int = 0) ->
     return text[:max_characters]
 
 
+@serial_image_work
 def _extract_scanned_pdf_text(path: Path, max_characters: int) -> str:
     """Read an image-only PDF locally without sending CV pages off-server."""
     try:
@@ -259,9 +263,11 @@ def _extract_scanned_pdf_text(path: Path, max_characters: int) -> str:
             # monopolising a worker while still covering ordinary portfolios.
             for page_index in range(min(len(document), 12)):
                 page = document[page_index]
-                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
+                # Bound raster size even when a PDF has oversized page dimensions.
+                scale = min(2, 2400 / max(1, page.rect.width), 3200 / max(1, page.rect.height))
+                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
                 image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
-                page_text = pytesseract.image_to_string(image, lang="eng").strip()
+                page_text = pytesseract.image_to_string(image, lang="eng", timeout=15).strip()
                 if page_text:
                     pages.append(page_text)
                 if sum(len(item) for item in pages) >= max_characters:

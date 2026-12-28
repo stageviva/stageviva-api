@@ -9,7 +9,67 @@ from opportunity_source_facts import complete_source_facts
 from opportunity_lifecycle import is_current_opportunity
 from opportunity_policy import is_non_performer_opportunity, is_school_or_training_opportunity
 
-PUBLICATION_POLICY = "source-ready-v7"
+PUBLICATION_POLICY = "source-ready-v8"
+
+
+def _recover_source_identity(result: dict) -> None:
+    """Repair omitted copy/role quotes only from an explicit recruitment source.
+
+    A model's empty citation is different from contradictory evidence. Keep
+    conflicts, rejected role quotes and uncertain classifications held.
+    """
+    review = result.get("stageviva_review", {})
+    if (review.get("decision") not in {VALID, REVIEW}
+            or review.get("extraction_decision") != VALID
+            or review.get("conflicts") or review.get("blocking_reasons")
+            or review.get("rejected_decision_evidence")):
+        return
+    text = "\n".join(str(s.get("text", "")) for s in review.get("sources", []) if isinstance(s, dict))
+    identity = result.get("identity", {})
+    organisation = identity.get("organisation", {})
+    if (not isinstance(organisation, dict)
+            or str(organisation.get("value", "")).casefold() in {"", "unknown", "not specified", "n/a"}
+            or not any(supported_excerpt(str(q), text) for q in organisation.get("evidence", []))):
+        return
+    candidate = None
+    for source in review.get("sources", []):
+        if not isinstance(source, dict):
+            continue
+        source_text = str(source.get("text", ""))
+        if not supported_excerpt(str(organisation["value"]), source_text):
+            continue
+        for match in re.finditer(r"\b(?:seeking|looking\s+for|recruiting|hiring|casting\s+for)\b[^.!?]{0,100}?\b(?:dancers?|dance\s+artists?)\b", source_text, re.I):
+            prefix = source_text[max(0, match.start()-55):match.start()]
+            if re.search(r"\b(?:not(?:\s+(?:currently|actively|presently))?|never|no\s+longer)\s*$", prefix, re.I) or re.search(r"\b(?:no|not)\b", match.group(), re.I):
+                continue
+            if re.search(r"\b(?:teachers?|managers?|directors?|choreographers?|staff|assistants?)\b", match.group(), re.I):
+                continue
+            candidate = match.group()
+            break
+        if candidate:
+            break
+    if not candidate:
+        return
+    title = identity.get("title", {})
+    if not isinstance(title, dict):
+        return
+    if str(title.get("value", "")).casefold() in {"", "unknown", "not specified", "n/a"}:
+        # Keep only context literally present in the supported role statement.
+        lower = candidate.casefold()
+        title_text = ("Cruise production dancers" if "cruise" in lower else
+                      "Contemporary dancers" if "contemporary" in lower else
+                      "Ballet dancers" if "ballet" in lower else
+                      "Jazz dancers" if "jazz" in lower else "Dancers")
+        identity["title"] = {"value": title_text, "evidence": [candidate], "confidence": "high"}
+    elif not any(supported_excerpt(str(q), text) for q in title.get("evidence", [])):
+        return
+    description = identity.get("description", {})
+    if isinstance(description, dict) and str(description.get("value", "")).casefold() in {"", "unknown", "not specified", "n/a"}:
+        name = str(organisation["value"]).strip()
+        role = str(identity["title"]["value"]).strip()
+        identity["description"] = {"value": f"{name} is recruiting {role[:1].lower() + role[1:]}. See the application instructions and requirements below.", "evidence": [candidate, *organisation["evidence"][:1]], "confidence": "high"}
+    if review.get("decision") == REVIEW and not review.get("evidence"):
+        review.update(decision=VALID, evidence=[candidate], role_evidence_recovered_from_source=True)
 
 
 def _recover_role_evidence(result: dict) -> None:
@@ -80,6 +140,7 @@ def prepare_publication(opportunity: dict, reference_url: str = "") -> dict:
         result["stageviva_review"]["pathway"] = application_from_fields(result)
         return _resolved_application(result, recovered=bool(application_pathway(result)))
     _recover_role_evidence(result)
+    _recover_source_identity(result)
     review = result.get("stageviva_review", {})
     if review.get("decision") != VALID:
         return _resolved_application(result)
