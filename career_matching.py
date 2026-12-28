@@ -121,10 +121,15 @@ def condition_question(c):
 def preference_conflicts(artist, opportunity):
     prefs = artist.get("preferences", {})
     checks = []
+    from onboarding_preferences import preference_checks
+    identifiers = {"Preferred work location": "location", "Preferred work type": "contract", "Preferred start date": "start_date"}
+    for check in preference_checks(artist, opportunity):
+        checks.append({"id": identifiers[check["factor"]], "conflict": float(check["mismatch"]),
+                       "weight": 2 if check["factor"] == "Preferred work location" else 1, "mandatory": False})
     regions = prefs.get("preferred_countries", [])
     country = value(opportunity, "location", "country")
     mobility = norm(prefs.get("relocation_preferences"))
-    if regions:
+    if regions and not prefs.get("work_location_scope"):
         permitted = {territory(r) for r in regions}
         known = country and norm(country) not in {"unknown", "not specified"}
         conflict = float(territory(country) not in permitted) if known else None
@@ -134,7 +139,7 @@ def preference_conflicts(artist, opportunity):
             conflict = 0.
         checks.append({"id": "location", "conflict": conflict, "weight": 2,
                        "mandatory": prefs.get("location_priority") == "non_negotiable"})
-    elif "within my region" in mobility or mobility == "no":
+    elif not prefs.get("work_location_scope") and ("within my region" in mobility or mobility == "no"):
         checks.append({"id": "location", "conflict": None, "weight": 2, "mandatory": False})
     contracts = prefs.get("contract_preferences", [])
     # Only structured canonical values are compared. Free-text labels are not
@@ -143,7 +148,7 @@ def preference_conflicts(artist, opportunity):
     aliases = {"paid company contract": "contract", "freelance/project work": "contract", "apprenticeship or trainee role": "apprenticeship", "trainee/apprenticeship": "apprenticeship"}
     chosen = {aliases.get(norm(c), norm(c)) for c in contracts} & canonical
     track = value(opportunity, "classification", "track")
-    if chosen and track in canonical:
+    if chosen and track in canonical and not prefs.get("work_types_confirmed"):
         checks.append({"id": "contract", "conflict": float(track not in chosen), "weight": 1,
                        "mandatory": prefs.get("contract_priority") == "non_negotiable"})
     return checks

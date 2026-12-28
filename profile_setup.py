@@ -3,7 +3,9 @@ import copy
 import json
 from datetime import date, datetime, timezone
 
-BASIC_IDS = {"all_disciplines", "nationality", "languages", "date_of_birth", "availability"}
+BASIC_IDS = {"all_disciplines", "nationality", "languages", "date_of_birth", "availability", "contract_preferences", "work_location_scope"}
+WORK_TYPES = {"Company contracts", "Musical theatre", "Commercial & screen work", "Cruise & resort contracts", "Apprenticeships / trainee positions", "Agency representation", "I'm open to different options"}
+LOCATION_SCOPES = {"near_home": "Prefer work near my current location", "current_country": "Prefer work in my current country", "anywhere": "Open to working abroad"}
 STYLE_NAMES = {"Ballet": "classical_ballet", "Contemporary": "contemporary", "Jazz": "jazz", "Commercial": "commercial", "Urban dance": "urban_dance", "Ballroom and Latin": "ballroom_latin", "Tap": "tap", "Acting": "acting", "Singing": "singing"}
 
 
@@ -62,7 +64,29 @@ def apply_basic(document, identifier, raw):
         identity["date_of_birth"] = born.isoformat()
         identity["age"] = age_from_birth(born.isoformat())
     elif identifier == "availability":
-        result.setdefault("preferences", {}).update(availability=str(raw).strip(), availability_confirmed_at=date.today().isoformat())
+        value = str(raw).strip()
+        if value.startswith("20"):
+            try:
+                available = date.fromisoformat(value)
+            except ValueError:
+                raise ValueError("Please choose a valid start date.")
+            if available < date.today():
+                raise ValueError("Please choose today or a future start date.")
+        result.setdefault("preferences", {}).update(availability=value, availability_confirmed_at=date.today().isoformat(), onboarding_preferences_version=1)
+    elif identifier == "contract_preferences":
+        selected = values(raw)
+        if not selected or any(item not in WORK_TYPES for item in selected):
+            raise ValueError("Choose one or more listed work types.")
+        if "I'm open to different options" in selected and len(selected) > 1:
+            raise ValueError("Choose specific work types or the open option, not both.")
+        result.setdefault("preferences", {}).update(contract_preferences=selected, work_types_confirmed=True, onboarding_preferences_version=1)
+    elif identifier == "work_location_scope":
+        if raw not in LOCATION_SCOPES:
+            raise ValueError("Choose one of the listed work locations.")
+        preferences = result.setdefault("preferences", {})
+        preferences.update(work_location_scope=raw, relocation_preferences=LOCATION_SCOPES[raw], location_priority="flexible", onboarding_preferences_version=1)
+        preferences.pop("preferred_locations", None)
+        preferences["preferred_countries"] = ["Worldwide"] if raw == "anywhere" else []
     elif identifier == "all_disciplines":
         from career_dna import discipline
         existing = {discipline(r.get("discipline")) for r in result.get("disciplines", []) if isinstance(r, dict)}
@@ -81,6 +105,26 @@ def apply_basic(document, identifier, raw):
         result["disciplines_reviewed"] = True
     else:
         raise ValueError("Unsupported basic profile question.")
+    return result
+
+
+def intake_suggestions(document):
+    from artist_profile import birth_date
+    identity = document.get("identity", {})
+    result = {}
+    if nationalities(identity):
+        result["nationality"] = nationalities(identity)
+    if born := birth_date(identity.get("date_of_birth")):
+        result["date_of_birth"] = born.isoformat()
+    availability = str(document.get("preferences", {}).get("availability", "")).strip()
+    if availability.casefold() in {"available now", "immediately", "just exploring for now"}:
+        result["availability"] = "Available now" if availability.casefold() in {"available now", "immediately"} else "Just exploring for now"
+    else:
+        try:
+            if date.fromisoformat(availability) >= date.today():
+                result["availability"] = availability
+        except ValueError:
+            pass
     return result
 
 

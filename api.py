@@ -1231,9 +1231,9 @@ def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) 
         other_styles = [name for name, style in STYLE_NAMES.items() if style not in known_styles]
         if not dna.get("disciplines_reviewed") and other_styles:
             base.append({"id": "all_disciplines", "question": "Any other styles you feel strong in, train or perform in?", "type": "multi_select", "options": [*other_styles, "No other styles"]})
-        if not preferences.get("preferred_countries") and not preferences.get("geography_deferred"):
+        if not preferences.get("preferred_countries") and not preferences.get("geography_deferred") and not preferences.get("work_location_scope"):
             base.append({"id": "preferred_countries", "question": "Which countries would you like to work in? Separate names with commas, or write Worldwide or Prefer not to say.", "type": "text"})
-        if preferences.get("preferred_countries") and not preferences.get("location_priority"):
+        if preferences.get("preferred_countries") and not preferences.get("location_priority") and not preferences.get("work_location_scope"):
             base.append({"id": "location_priority", "question": "How important is your preferred work location?", "type": "single_select", "options": ["Flexible preference", "Strong preference", "Non-negotiable", "Prefer not to say"]})
         # A question is keyed by fact rather than by listing, so one answer
         # resolves the same requirement across multiple relevant opportunities.
@@ -2106,6 +2106,11 @@ def update_artist_dna(payload: ArtistDNAUpdateRequest, user: CurrentUser, storag
     if isinstance(supplied_identity, dict) and not _is_missing(supplied_identity.get("date_of_birth")) and _age_from_date_of_birth(supplied_identity["date_of_birth"]) is None:
         raise HTTPException(status_code=422, detail="Please enter a valid date of birth in the past.")
     preference_updates = payload.updates.get("preferences")
+    if isinstance(preference_updates, dict) and any(
+        key in preference_updates and preference_updates[key] != artist["dna"].get("preferences", {}).get(key)
+        for key in ("relocation_preferences", "preferred_countries")
+    ):
+        updated_dna.setdefault("preferences", {}).pop("work_location_scope", None)
     if isinstance(preference_updates, dict) and "availability" in preference_updates:
         _confirm_availability(
             updated_dna.setdefault("preferences", {}),
@@ -2149,7 +2154,14 @@ def answer_artist_questions(
 
 @app.get("/me/cv/profile-basics")
 def get_cv_profile_basics(user: CurrentUser, storage: Storage) -> dict:
-    return {"answers": read_intake(storage, user["id"]).get("saved", {})}
+    from profile_setup import intake_suggestions
+    job = storage.get_cv_analysis(user["id"])
+    phase = (job or {}).get("status", "not_started")
+    ready = phase in {"matching", "matching_failed", "complete"}
+    artist = storage.get_artist_for_user(user["id"]) if ready or not job else None
+    return {"answers": read_intake(storage, user["id"]).get("saved", {}),
+            "suggested": intake_suggestions(artist["dna"]) if artist else {},
+            "phase": phase, "profile_ready": ready}
 
 
 @app.post("/me/cv/profile-basics")

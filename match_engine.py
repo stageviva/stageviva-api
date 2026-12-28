@@ -767,6 +767,8 @@ def _apply_location_and_work_rights_guard(
         (preferences.get("preferred_locations") if isinstance(preferences, dict) else None)
         or (preferences.get("preferred_countries") if isinstance(preferences, dict) else None)
     )
+    if preferences.get("work_location_scope"):
+        preferred = set()  # Confirmed local/abroad preferences are ranked separately below.
     country = _field_text(opportunity, "location", "country")
     city = _field_text(opportunity, "location", "city")
     contract_type = _field_text(opportunity, "contract_and_compensation", "contract_type").lower()
@@ -958,7 +960,7 @@ def _assessment(artist: dict, opportunity: dict, result: dict) -> dict:
     model_overall = prior.get("model_overall", dict(overall))
     overall.update(model_overall)
     result["gaps"] = [gap for gap in result.get("gaps", [])
-                      if gap.get("factor") not in {"Mandatory height", "Gender requirement", "Work rights and visa", "Preferred work location", "Required skill not evidenced", "Required technique level", "Student enrolment", "Professional experience required"}]
+                      if gap.get("factor") not in {"Mandatory height", "Gender requirement", "Work rights and visa", "Preferred work location", "Preferred work type", "Preferred start date", "Required skill not evidenced", "Required technique level", "Student enrolment", "Professional experience required"}]
     result = _apply_requirement_guards(artist, opportunity, result)
     result = _apply_location_and_work_rights_guard(artist, opportunity, result)
     result = _apply_gender_requirement_guard(artist, opportunity, result)
@@ -1014,6 +1016,8 @@ def _assessment(artist: dict, opportunity: dict, result: dict) -> dict:
         "confidence": confidence, "model_overall": model_overall,
         "input_signature": prior.get("input_signature"),
     }
+    from onboarding_preferences import apply_preference_guards
+    result = apply_preference_guards(artist, opportunity, result)
     return apply_us_applicant_guard(artist, opportunity, result)
 
 
@@ -1088,7 +1092,7 @@ def match_artist_to_opportunity(
         # ceiling avoids truncated JSON while remaining far below the former
         # unrestricted slow-model requests.
         max_output_tokens=2_000,
-        instructions=MATCHING_INSTRUCTIONS + "\nEstimate initial-selection competitiveness from evidenced, opportunity-specific criteria. The score is not a hiring probability. Weight mandatory and preferred criteria differently. An absent fact is unknown, never a confirmed deficiency or a match. Separate the candidate's strengths, explicit barriers and material uncertainties. Use short evidence-grounded statements without repeating the summary.",
+        instructions=MATCHING_INSTRUCTIONS + "\nEstimate initial-selection competitiveness from evidenced, opportunity-specific criteria. The score is not a hiring probability. Weight mandatory and preferred criteria differently. An absent fact is unknown, never a confirmed deficiency or a match. Separate the candidate's strengths, explicit barriers and material uncertainties. Use short evidence-grounded statements without repeating the summary." + ("\nConfirmed onboarding work types, work_location_scope and start-date preferences receive separate deterministic ranking adjustments. Do not deduct them again from your score or treat them as eligibility exclusions. Continue checking actual mandatory requirements independently." if preferences.get("onboarding_preferences_version") == 1 else ""),
         input=prompt,
         text={
             "format": {
