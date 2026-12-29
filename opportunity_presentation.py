@@ -354,7 +354,7 @@ def opportunity_detail(match_item: dict[str, Any], *, legacy_application: bool =
     return {
         "opportunity_id": match_item["opportunity_id"],
         "company": card["organisation"],
-        **{k:card.get(k) for k in ("contract_types","payment_status","call_type","country","audition_city","audition_country","tour_or_cruise")},
+        **{k:card.get(k) for k in ("contract_types","payment_status","call_type","country","audition_city","audition_country","audition_locations","tour_or_cruise")},
         "application_fee": field_value(application,"audition_fee"),
         "role": card["position"] or card["role_summary"],
         "track": card["track"],
