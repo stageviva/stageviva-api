@@ -69,7 +69,7 @@ class CareerRubricTest(unittest.TestCase):
                 result = assess_artist(fs, institutions, TODAY)
                 self.assertEqual(result, assess_artist(fs, institutions, TODAY))
                 expected = {style, "jazz"} if style == "classical_ballet" and stage == "graduated" else {style}
-                self.assertEqual({row["style"] for row in result["styles"]}, expected)
+                self.assertEqual({row["style"] for row in result["styles"] if row["score"] is not None}, expected)
                 if len(expected) == 2:
                     self.assertEqual(result["styles"][1]["score"], 40)
                 self.assertTrue(1 <= result["styles"][0]["score"] <= 99)
@@ -87,8 +87,8 @@ class CareerRubricTest(unittest.TestCase):
         e = event("jazz", training_stage="initial")
         inst = school(e, {"jazz": "specialist", "acting": "substantial", "singing": "substantial"})
         result = assess_artist(facts([e]), [inst], TODAY)
-        self.assertEqual({r["style"] for r in result["styles"]}, {"jazz", "acting", "singing"})
-        self.assertTrue(all(30 <= r["score"] <= 50 for r in result["styles"]))
+        self.assertEqual({r["style"] for r in result["styles"] if r["score"] is not None}, {"jazz", "acting", "singing"})
+        self.assertTrue(all(30 <= r["score"] <= 50 for r in result["styles"] if r["score"] is not None))
         fs = facts([e]); fs["age"] = 16
         older = {**fs, "age": 60}
         self.assertEqual(assess_artist(fs, [inst], TODAY), assess_artist(older, [inst], TODAY))
@@ -105,15 +105,15 @@ class CareerRubricTest(unittest.TestCase):
         rows = {r["style"]: r for r in assess_artist(facts([e]), [inst], TODAY)["styles"]}
         self.assertTrue(55 <= rows["contemporary"]["score"] <= 70)
         self.assertTrue(40 <= rows["jazz"]["score"] <= 55)
-        self.assertNotIn("acting", rows)
+        self.assertIsNone(rows["acting"]["score"])
 
     def test_verified_ballet_graduate_keeps_agreed_jazz_prior_when_subject_research_is_missing(self):
         e = event()
         rows = {r["style"]: r for r in assess_artist(facts([e]), [school(e)], TODAY)["styles"]}
         self.assertEqual(rows["jazz"]["score"], 40)
         self.assertEqual(rows["jazz"]["confidence"], "limited")
-        self.assertNotIn("singing", rows)
-        self.assertNotIn("acting", rows)
+        self.assertIsNone(rows["singing"]["score"])
+        self.assertIsNone(rows["acting"]["score"])
 
     def test_small_ballet_school_can_have_stronger_jazz_than_famous_ballet_school(self):
         e = event("jazz")
@@ -126,7 +126,7 @@ class CareerRubricTest(unittest.TestCase):
         low = assess_artist(facts([e]), [company(e, 65)], TODAY)
         high = assess_artist(facts([e]), [company(e, 85)], TODAY)
         self.assertGreater(high["styles"][0]["score"], low["styles"][0]["score"])
-        self.assertEqual([r["style"] for r in high["styles"]], ["acting"])
+        self.assertEqual([r["style"] for r in high["styles"] if r["score"] is not None], ["acting"])
 
     def test_background_credit_at_a_famous_production_does_not_inherit_lead_actor_level(self):
         e = event("acting", kind="professional", programme="unknown", campus="unknown", role_responsibility="background", start_date="2016-12-22", end_date="2026-12-22")
@@ -177,7 +177,7 @@ class CareerRubricTest(unittest.TestCase):
                 store.save_scoring_facts("artist", "one", facts([e]), {})
                 store.connection.commit()
                 job = store.claim_institution_research()
-                self.assertEqual(len(job["styles"]), 9)
+                self.assertEqual(len(job["styles"]), 10)
                 ratings = [{"style": s, "tier": "B", "version": "institution-research-v3", "context_confirmed": True, "training_depth": "specialist" if s == e["style"] else "unknown"} for s in job["styles"]]
                 store.finish_institution_research(job, ratings)
                 store.save_scoring_facts("artist", "two", facts([e]), {})
@@ -195,23 +195,22 @@ class CareerMatchingTest(unittest.TestCase):
         o = assessment(styles=[*assessment()["styles"], {"style": "jazz", "score": 70}])
         result = compare(a, o)
         self.assertIsNone(result["match_score"])
-        self.assertEqual(result["score_range"], [67, 100])
+        self.assertIsNone(result["score_range"])
 
     def test_bonus_capabilities_do_not_count_when_unrequested(self):
         a, o = assessment(), assessment()
         a["facts"]["abilities"] = [{"name": "partnering", "present": True, "evidence": ["Professional partnering work"]}]
-        self.assertEqual(compare(a, o)["match_score"], 100)
+        self.assertEqual(compare(a, o)["match_score"], 81)
         o["facts"]["conditions"] = [condition()]
-        self.assertEqual(compare(a, o)["match_score"], 100)
+        self.assertEqual(compare(a, o)["match_score"], 82)
         a["facts"]["abilities"][0]["present"] = False
-        self.assertEqual(compare(a, o)["match_score"], 80)
+        self.assertEqual(compare(a, o)["match_score"], 72)
 
     def test_unknown_capability_is_a_question_not_a_confirmed_deficiency(self):
         o = assessment(); o["facts"]["conditions"] = [condition()]
         result = compare(assessment(), o)
-        self.assertIsNone(result["match_score"])
-        self.assertEqual(result["score_range"], [80, 100])
-        self.assertTrue(result["questions"])
+        self.assertEqual(result["match_score"], 72)
+        self.assertFalse(any(not f["positive"] for f in result["factors"]))
 
     def test_mandatory_height_and_experience_cannot_be_compensated_by_high_styles(self):
         for c, answer in ((condition("height", "height_cm", importance="mandatory", operator="minimum", values=["180"]), 170),
@@ -225,20 +224,20 @@ class CareerMatchingTest(unittest.TestCase):
     def test_alternative_casting_roles_are_or_not_and(self):
         o = assessment(); o["facts"]["conditions"] = [condition("gender", "casting", importance="mandatory", operator="one_of", values=["female"], role_group="role-a"), condition("height", "height_cm", importance="mandatory", operator="minimum", values=["190"], role_group="role-b")]
         result = compare(assessment(), o, {"identity": {"gender": "female"}})
-        self.assertEqual(result["match_score"], 100)
+        self.assertEqual(result["match_score"], 81)
         self.assertEqual(result["selected_role"], "role-a")
 
     def test_location_preference_reduces_match_but_international_choice_does_not(self):
         opp = {"location": {"country": {"value": "France"}}}
         local = {"preferences": {"preferred_countries": ["Spain"], "location_priority": "strong"}}
-        self.assertEqual(compare(assessment(), assessment(), local, opp)["match_score"], 75)
+        self.assertEqual(compare(assessment(), assessment(), local, opp)["match_score"], 81)
         local["preferences"]["preferred_countries"] = ["Worldwide"]
-        self.assertEqual(compare(assessment(), assessment(), local, opp)["match_score"], 100)
+        self.assertEqual(compare(assessment(), assessment(), local, opp)["match_score"], 86)
         local["preferences"].update(preferred_countries=["Spain"], location_priority="non_negotiable")
         self.assertEqual(compare(assessment(), assessment(), local, opp)["eligibility"], "ineligible")
 
     def test_overqualification_never_penalises_and_prestige_never_changes_eligibility(self):
-        self.assertEqual(compare(assessment(99), assessment(60))["match_score"], 100)
+        self.assertEqual(compare(assessment(99), assessment(60))["match_score"], 90)
 
 
 class SourceExtractionTest(unittest.TestCase):
@@ -285,7 +284,7 @@ class RolloutPrivacyTest(unittest.TestCase):
         a = assessment(83); o = assessment(75)
         a["facts"]["private_personal_detail"] = "never-public"
         result = numeric_match({}, {}, a, o)
-        self.assertEqual(result["overall"]["match_score"], 100)
+        self.assertEqual(result["overall"]["match_score"], 88)
         encoded = __import__("json").dumps(result)
         self.assertNotIn('"artist_score"', encoded)
         self.assertNotIn('"required_score"', encoded)

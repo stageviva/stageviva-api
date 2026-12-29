@@ -59,6 +59,7 @@ FACTS_SCHEMA = obj({
     "engine_version": {"type": "string", "enum": ["career-dna-v1"]},
     "events": {"type": "array", "maxItems": 60, "items": EVENT},
     "requirements": {"type": "array", "maxItems": 24, "items": REQUIREMENT},
+    "equal_primary_disciplines": {"type":"boolean"},
     "company": STRING,
     "role": {"type": "string", "enum": ["trainee", "member", "soloist", "principal", "unknown"]},
     "role_evidence": QUOTES,
@@ -67,11 +68,11 @@ FACTS_SCHEMA = obj({
     "no_experience_evidence": QUOTES,
     "abilities": {"type": "array", "maxItems": 24, "items": obj({"name": STRING, "present": {"type": ["boolean", "null"]}, "evidence": QUOTES})},
     "conditions": {"type": "array", "maxItems": 24, "items": obj({
-        "id": STRING, "category": {"type": "string", "enum": ["capability", "experience", "height", "age", "gender", "work_rights", "residence", "citizenship", "availability", "other"]},
+        "id": STRING, "category": {"type": "string", "enum": ["capability", "experience", "height", "age", "gender", "work_rights", "residence", "citizenship", "availability", "language", "other"]},
         "name": STRING, "importance": {"type": "string", "enum": ["mandatory", "preferred", "unknown"]},
         "operator": {"type": "string", "enum": ["present", "minimum", "maximum", "range", "one_of", "before", "unknown"]},
         "values": {"type": "array", "maxItems": 12, "items": STRING},
-        "role_group": STRING, "evidence": QUOTES,
+        "role_group": STRING, "alternative_group": STRING, "evidence": QUOTES,
     })},
 })
 FACTS_FIELDS = {FACTS_FIELD: FACTS_SCHEMA}
@@ -107,7 +108,7 @@ principals. Record the actual responsibility without assuming formal company ran
 Keep overlapping employers distinct; reuse an event id across its styles.
 
 The independent style families are classical_ballet, contemporary, jazz,
-commercial, urban_dance, ballroom_latin, tap, acting, singing. Infer no style from
+commercial, urban_dance, ballroom_latin, tap, acting, singing, acrobatics. Infer no style from
 an institution name. Musical theatre is a programme, not an extra scored style.
 Only connect a style with a credit when its own section/context supports it.
 Do not label teaching as acting, nor infer ballet from an unqualified award name.
@@ -589,7 +590,7 @@ def assess_opportunity(facts, institutions):
             elif stated is None:
                 score, basis = None, "insufficient_evidence"
         rows.append({"style": style, "score": score, "confidence": "unknown" if score is None else "limited" if tier == "Unreviewed" or stated is None or institution_evidence_limited(facts.get("company"), style, institutions) else "moderate",
-                     "importance": requirement.get("importance", "unknown"), "evidence": requirement["evidence"],
+                     "importance": requirement.get("importance", "unknown"), "primary": requirement.get("primary"), "evidence": requirement["evidence"],
                      "reason": f"{facts.get('company', 'Unknown company')}: {tier} tier for this style. " + (f"Source wording mapped to {stated}." if stated is not None else f"Company baseline {baseline}; role {role} adjustment {CONFIG['role_adjustment'].get(role, 0)}."),
                      "basis": basis, "role_group": requirement.get("role_group", "all"),
                      "breakdown": {"company_tier": tier, "company_baseline": baseline, "baseline_source": "company_score" if numerical_baseline else "tier_fallback", "role": role, "level_wording": requirement.get("level_wording", "unknown")}})
@@ -787,3 +788,24 @@ def compare_assessments(artist, opportunity):
             "coverage": {"assessed_styles": len(components), "required_styles": len(required)},
             "experience": {"artist_score": have_exp, "required_score": need_exp},
             "note": "Private preview based on documented experience. Eligibility checks and live matching remain separate."}
+
+# Product rules shared by all future source extractions.
+EXTRACTION_INSTRUCTIONS += """
+Use the ten style families including acrobatics. Keep speciality names (hip-hop,
+heels, pointe, partnering etc.) as separate capability conditions. Hip-hop maps
+to urban_dance but urban ability never proves every urban speciality.
+Set requirements.primary=true for 1-2 central disciplines, false for up to 3
+secondary disciplines. Three primaries are allowed ONLY when equally central;
+set equal_primary_disciplines=true only with source support for that equality.
+Primary/secondary is independent of mandatory/preferred. Preserve alternative
+roles, OR alternatives, exact minimum years, conditions and source references.
+No generic default score or inferred mandatory condition is allowed.
+"""
+ARTIST_EXTRACTION_INSTRUCTIONS += """
+Include acrobatics as the tenth independent family. Preserve named specialities
+as individual abilities with present=true/false only if confirmed; otherwise
+present=null. A school module proves an individual speciality only when it was
+compulsory for that exact completed programme/cohort, not an optional offering.
+"""
+
+EXTRACTION_INSTRUCTIONS += "\nFor source-explicit alternatives across different requirements (pointe OR partnering), give their conditions the same alternative_group identifier. Empty string otherwise. Never turn alternatives into multiple mandatory gates.\n"

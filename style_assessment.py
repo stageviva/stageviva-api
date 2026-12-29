@@ -19,7 +19,7 @@ ROW_PROPERTIES = {
     "reason": {"type": "string"},
     "evidence": {"type": "array", "maxItems": 3, "items": {"type": "string"}},
 }
-ASSESSMENT_SCHEMA = {"type": "array", "maxItems": 8, "items": {
+ASSESSMENT_SCHEMA = {"type": "array", "maxItems": 10, "items": {
     "type": "object", "properties": ROW_PROPERTIES, "required": list(ROW_PROPERTIES), "additionalProperties": False,
 }}
 # Kept only for reading historical estimates and admin corrections. New model
@@ -70,7 +70,7 @@ def normalise_assessment(rows: Any, source_text: str | None = None) -> list[dict
         return []
     source = re.sub(r"\s+", " ", source_text or "").casefold()
     result, seen = [], set()
-    for row in rows[:8]:
+    for row in rows[:10]:
         if not isinstance(row, dict):
             continue
         key = style_key(row.get("style"))
@@ -87,7 +87,7 @@ def normalise_assessment(rows: Any, source_text: str | None = None) -> list[dict
         result.append({"style": key, "score": score if supported else None,
                        "confidence": confidence if supported else "unknown",
                        "importance": row.get("importance") if row.get("importance") in {"essential", "preferred", "not_applicable"} else "unknown",
-                       "reason": str(row.get("reason") or "")[:1000], "evidence": evidence})
+                       "reason": str(row.get("reason") or "")[:1000], "primary": row.get("primary") if type(row.get("primary")) is bool else None, "evidence": evidence})
     return result
 
 

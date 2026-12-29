@@ -1289,7 +1289,7 @@ def _match_artist_against_catalogue(
     *, targets: list[str] | None = None, reuse_existing: bool = False, progress: Any = None,
 ) -> dict[str, int]:
     matched = queued = failed = budget_blocked = configuration_blocked = 0
-    refresh_limit = max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20")))
+    refresh_limit = None if storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone() else max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20")))
     opportunities = storage.list_opportunity_dnas(limit=None if targets is not None else refresh_limit)
     if targets is not None:
         opportunities = [(key, value) for key, value in opportunities if key in set(targets)]
@@ -1732,7 +1732,7 @@ def _finish_uploaded_cv_matches(user_id: str) -> None:
             return
         targets = json.loads(job.get("matching_targets_json") or "null")
         if targets is None:
-            targets = [key for key, _ in storage.list_opportunity_dnas(limit=max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20"))))]
+            targets = [key for key, _ in storage.list_opportunity_dnas(limit=None if storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone() else max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20"))))]
         result = _match_artist_against_catalogue(artist["id"], artist["dna"], storage,
             targets=targets, reuse_existing=resuming,
             progress=lambda completed: storage.save_matching_progress(user_id, targets, completed))
@@ -2340,7 +2340,7 @@ def trigger_daily_deadline_reminders(
 def list_matches(
     user: CurrentUser,
     storage: Storage,
-    track: str | None = Query(default=None, pattern="^(contract|apprenticeship|agency)$"),
+    track: str | None = Query(default=None, pattern="^(contract|apprenticeship|agency|long_term|season|project|short_production)$"),
     categories: str | None = None,
 ) -> list[dict[str, Any]]:
     selected_categories = {
@@ -2719,6 +2719,7 @@ def admin_operations(admin: AdminUser, storage: Storage) -> dict[str, Any]:
 
 
 class NumericStyleRow(BaseModel):
+    primary: bool | None = None
     style: str = Field(min_length=1, max_length=80)
     score: int | None = Field(default=None, ge=1, le=100, strict=True)
     confidence: Literal["limited", "moderate", "strong", "unknown"]
@@ -2880,15 +2881,18 @@ def admin_scoring_backfill_status(owner: OwnerUser, storage: Storage) -> dict:
 def admin_career_matching_status(owner: OwnerUser, storage: Storage) -> dict:
     enabled = bool(storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone())
     counts = dict(storage.connection.execute("SELECT kind,COUNT(*) FROM evidence_assessments WHERE json_extract(facts_json,'$.engine_version')='career-dna-v1' GROUP BY kind").fetchall())
-    return {"enabled": enabled, "version": "career-dna-v1", "updated_records": counts}
+    return {"enabled": enabled, "version": "stageviva-career-v2", "v2_enabled": bool(storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone()), "updated_records": counts}
 
 
 class CareerMatchingSwitch(BaseModel):
     enabled: bool
+    rubric: str | None = None
 
 
 @app.put("/admin/career-matching")
 def admin_career_matching_switch(payload: CareerMatchingSwitch, owner: OwnerUser, storage: Storage) -> dict:
+    if payload.rubric == "stageviva-career-v2":
+        storage.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('career-v2-matching',?)", ("true" if payload.enabled else "false",))
     storage.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('career-numeric-matching',?)", ("true" if payload.enabled else "false",))
     storage.connection.commit()
     return admin_career_matching_status(owner, storage)
@@ -3419,3 +3423,7 @@ def test_native_push_token_now(user: CurrentUser, storage: Storage) -> dict[str,
     except (NativePushConfigurationError, NativePushDeliveryError) as error:
         logger.warning("Native notification test failed for %s: %s", user["id"], error)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+
+
+from opportunity_workspace_api import register as register_opportunity_workspace
+register_opportunity_workspace(app, OwnerUser, Storage, _admin_opportunity_view, IMPORTS_DIR)

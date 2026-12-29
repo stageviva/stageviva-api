@@ -41,6 +41,13 @@ def artist_fact(artist, assessment, condition):
         if len(answers) == 1:
             return answers.pop()
         return None
+    if category == "language":
+        languages=value(artist,"languages") or []
+        for row in languages:
+            language=row.get("language") if isinstance(row,dict) else row
+            if norm(language)==norm(condition["name"]): return True
+        # An incomplete language list does not prove that the artist cannot speak it.
+        return None
     if category == "experience":
         style = discipline(condition.get("name"))
         row = next((r for r in assessment.get("styles", []) if discipline(r.get("style")) == style), {}) if style else {}
@@ -154,7 +161,7 @@ def preference_conflicts(artist, opportunity):
     return checks
 
 
-def compare(artist_assessment, opportunity_assessment, artist=None, opportunity=None):
+def compare_legacy(artist_assessment, opportunity_assessment, artist=None, opportunity=None):
     artist, opportunity = artist or {}, opportunity or {}
     raw_conditions = opportunity_assessment.get("facts", {}).get("conditions", [])
     groups = {r.get("role_group") for r in [*raw_conditions, *opportunity_assessment.get("styles", [])]} - {None, "", "unknown", "all"}
@@ -164,7 +171,7 @@ def compare(artist_assessment, opportunity_assessment, artist=None, opportunity=
             assessment = {**opportunity_assessment,
                 "styles": [{**r, "role_group": "all"} for r in opportunity_assessment.get("styles", []) if r.get("role_group", "all") in {"all", "unknown", group}],
                 "facts": {**opportunity_assessment.get("facts", {}), "conditions": [{**r, "role_group": "all"} for r in raw_conditions if r.get("role_group", "all") in {"all", "unknown", group}]}}
-            result = compare(artist_assessment, assessment, artist, opportunity)
+            result = compare_legacy(artist_assessment, assessment, artist, opportunity)
             results.append({**result, "selected_role": group})
         return max(results, key=lambda r: (r["eligibility"] == "eligible", r["match_score"] is not None, r["eligibility"] != "ineligible", r["match_score"] if r["match_score"] is not None else (r["score_range"] or [0, 0])[1]))
     available = {discipline(r.get("style")): r for r in artist_assessment.get("styles", [])}
@@ -245,3 +252,6 @@ def compare(artist_assessment, opportunity_assessment, artist=None, opportunity=
             "questions": questions, "missing": list(dict.fromkeys(missing)),
             "confidence": "low" if partial else "medium", "coverage": {"assessed_styles": sum(c["difference"] is not None for c in comparisons), "required_styles": len(comparisons)},
             "label": "Mandatory requirement not met" if eligibility == "ineligible" else "Pending confirmation" if score is None else "Strong fit" if score >= 85 else "Possible" if score >= 65 else "Stretch"}
+
+# The agreed v2 calculation is shared by the private preview and live adapter.
+from career_matching_v2 import compare

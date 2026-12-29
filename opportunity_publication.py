@@ -9,7 +9,7 @@ from opportunity_source_facts import complete_source_facts
 from opportunity_lifecycle import is_current_opportunity
 from opportunity_policy import is_non_performer_opportunity, is_school_or_training_opportunity
 
-PUBLICATION_POLICY = "source-ready-v8"
+PUBLICATION_POLICY = "career-opportunity-v9"
 
 
 def _recover_source_identity(result: dict) -> None:
@@ -127,7 +127,7 @@ def _application_emails(text):
     return matches
 
 
-def prepare_publication(opportunity: dict, reference_url: str = "") -> dict:
+def _prepare_publication_legacy(opportunity: dict, reference_url: str = "") -> dict:
     result = copy.deepcopy(complete_source_facts(opportunity))
     from opportunity_quality import normalize_application_fields, normalize_application_url, application_from_fields
     normalize_application_fields(result)
@@ -213,6 +213,13 @@ def prepare_publication(opportunity: dict, reference_url: str = "") -> dict:
 
 
 def publication_reason(opportunity: dict) -> str | None:
+    if opportunity.get("stageviva_workflow", {}).get("version"):
+        from opportunity_workspace import essentials, invalid_reason
+        invalid = invalid_reason(opportunity)
+        if invalid: return "expired" if "Expired" in invalid else "non_dancer_opportunity"
+        if opportunity.get("stageviva_review", {}).get("conflicts"): return "source_conflict"
+        missing = [c["code"] for c in essentials(opportunity) if not c["complete"]]
+        return "missing_" + missing[0] if missing else None
     review = opportunity.get("stageviva_review", {})
     if review.get("required_content_version") == "complete-opportunity-v1":
         for key in ("title", "opportunity_type", "description"):
@@ -243,3 +250,11 @@ def publication_reason(opportunity: dict) -> str | None:
         ):
             return "needs_information"
     return None
+
+
+def prepare_publication(opportunity: dict, reference_url: str = "", *, institutions=None) -> dict:
+    result = _prepare_publication_legacy(opportunity, reference_url)
+    if "contract_types" in result.get("classification", {}) or result.get("stageviva_workflow", {}).get("version"):
+        from opportunity_workspace import decorate
+        result = decorate(result, institutions=institutions)
+    return result

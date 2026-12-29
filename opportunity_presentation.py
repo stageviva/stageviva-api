@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 from urllib.parse import urlparse
-from opportunity_quality import PATHWAY_LABELS, application_pathway, safe_application_url
+from opportunity_quality import PATHWAY_LABELS, application_pathway, safe_application_url, normalize_application_url
 from opportunity_source_facts import complete_source_facts
 
 
@@ -261,6 +261,14 @@ def opportunity_card(match_item: dict[str, Any]) -> dict[str, Any]:
         "role_summary": role_summary if _known(role_summary) else "Performance opportunity",
         "deadline": "ASAP" if deadline.lower() in {"as soon as possible", "asap"} else deadline if _known(deadline) else "",
         "location": location,
+        "contract_types": __import__("opportunity_workspace").infer_contracts(opportunity),
+        "payment_status": opportunity.get("classification",{}).get("payment_status","not_specified"),
+        "call_type": opportunity.get("classification",{}).get("call_type","unknown"),
+        "country": country if _known(country) else "",
+        "audition_city": field_value(opportunity,"location","audition_city"),
+        "audition_country": field_value(opportunity,"location","audition_country"),
+        "audition_locations": _known_list(opportunity,"location","audition_locations"),
+        "tour_or_cruise": bool("cruise" in opportunity_categories(opportunity) or re.search(r"\b(?:tour|touring|cruise)\b", listing_title+" "+description, re.I)),
         "audition_dates": _known_list(opportunity, "dates", "audition_dates"),
         "match_score": None if assessment.get("confidence") == "insufficient" else overall.get("match_score"),
         "match_level": overall.get("match_level", "unknown"),
@@ -346,6 +354,8 @@ def opportunity_detail(match_item: dict[str, Any], *, legacy_application: bool =
     return {
         "opportunity_id": match_item["opportunity_id"],
         "company": card["organisation"],
+        **{k:card.get(k) for k in ("contract_types","payment_status","call_type","country","audition_city","audition_country","tour_or_cruise")},
+        "application_fee": field_value(application,"audition_fee"),
         "role": card["position"] or card["role_summary"],
         "track": card["track"],
         "categories": card["categories"],
@@ -371,13 +381,16 @@ def opportunity_detail(match_item: dict[str, Any], *, legacy_application: bool =
         "application": {
             "method": field_value(application, "method"),
             "url": target if kind != "email" else "",
-            "email": target if kind == "email" else "",
+            "email": field_value(application,"email") or (target if kind == "email" else ""),
+            "form_url": normalize_application_url(field_value(application,"form_url") or (target if kind == "direct_form" else "")),
+            "website_url": normalize_application_url(field_value(opportunity,"source","official_url") or (target if kind in {"official_website","official_announcement"} else "")),
             "label": display_label,
             "verification_status": verification_status,
             "materials": _known_list(application, "materials"),
         },
         "match": {
             "score": card["match_score"],
+            "factors": match_item.get("match",{}).get("match_factors",[])[:5],
             "level": card["match_level"],
             "confidence": assessment.get("confidence"),
             "status": assessment.get("eligibility"),
@@ -397,13 +410,13 @@ def matches_for_filters(
     result = []
     for item in matches:
         card = opportunity_card(item)
-        if track and card["track"] != track:
+        if track and (track not in card.get("contract_types",[]) if track in {"long_term","season","project","short_production"} else card["track"] != track):
             continue
         if categories and not categories.intersection(card["categories"]):
             continue
         # Preserve the existing response shape while keeping retained source
         # material and editorial notes on the admin side of the API.
-        public_opportunity = {key: value for key, value in item["opportunity"].items() if key != "stageviva_review"}
+        public_opportunity = {key: value for key, value in item["opportunity"].items() if key not in {"stageviva_review","stageviva_admin","stageviva_workflow","private_scoring_facts","numeric_style_assessment"}}
         public_match = {key: value for key, value in item["match"].items() if key != "stageviva_assessment"}
         result.append({**item, "listing_url": _public_url(item.get("listing_url", "")), "match": public_match, "opportunity": public_opportunity, "card": card})
     return result

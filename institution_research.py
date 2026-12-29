@@ -217,14 +217,14 @@ def schema(styles, references=None):
     evidence = obj({"url": STRING, "quote": quote, "kind": {"type": "string", "enum": ["official", "independent"]}})
     return obj({"identity": {"type": "string", "enum": ["confirmed", "ambiguous", "not_found"]},
                 "canonical_name": STRING,
-                "ratings": {"type": "array", "maxItems": 9, "items": obj({
+                "ratings": {"type": "array", "maxItems": 10, "items": obj({
                     "style": {"type": "string", "enum": styles},
                     "tier": {"type": "string", "enum": ["A", "B", "C", "Unreviewed"]},
                     "institution_kind": {"type": "string", "enum": ["school", "company", "both", "unknown"]},
                     "company_score": {"type": ["integer", "null"], "minimum": 1, "maximum": 100},
                     "context_confirmed": {"type": "boolean"},
                     "training_depth": {"type": "string", "enum": ["none", "introductory", "complementary", "substantial", "specialist", "unknown"]},
-                    "primary_styles": {"type": "array", "maxItems": 9, "items": {"type": "string", "enum": ["classical_ballet", "contemporary", "jazz", "commercial", "urban_dance", "ballroom_latin", "tap", "acting", "singing"]}},
+                    "primary_styles": {"type": "array", "maxItems": 10, "items": {"type": "string", "enum": ["classical_ballet", "contemporary", "jazz", "commercial", "urban_dance", "ballroom_latin", "tap", "acting", "singing", "acrobatics"]}},
                     "confidence": {"type": "string", "enum": ["high", "moderate", "limited", "unknown"]},
                     "reason": STRING, "evidence": {"type": "array", "maxItems": 4, "items": evidence},
                 })}})
@@ -293,7 +293,7 @@ not an official ranking or proof of any individual performer's ability.
 
 
 def research_institution(name, styles, *, client=None, fetcher=fetch_research_page):
-    styles = list(dict.fromkeys(style_key(s) for s in styles))[:9]
+    styles = list(dict.fromkeys(style_key(s) for s in styles))[:10]
     if not styles or not name_key(name):
         raise ValueError("An institution name and performing styles are required.")
     reserve_ai_request(MODEL, "institution_research", operation_limit=research_limits()["daily_limit"])
@@ -466,6 +466,7 @@ def validate_ratings(name, styles, raw, fetched):
             "jazz": r"jazz", "commercial": r"commercial|comercial", "urban_dance": r"urban|hip[- ]hop|house dance|breaking|popping",
             "ballroom_latin": r"ballroom|latin|salsa|bachata|waltz|tango", "tap": r"\btap\b|claqu[eé]",
             "acting": r"acting|actor|drama|interpretaci[oó]n", "singing": r"singing|vocal|voice|canto",
+            "acrobatics": r"acrobat|tumbling|gymnast|aerial|cirque|circus",
         }
         style_supported = style not in discipline_terms or any(re.search(discipline_terms[style], s["quote"], re.I) for s in sources)
         depth = row.get("training_depth", "unknown") if context_confirmed and style_supported else "unknown"

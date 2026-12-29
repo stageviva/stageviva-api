@@ -1838,6 +1838,9 @@ class StageVivaStorage:
         identity = item.listing_url.rstrip("/") if instagram else item.listing_url.rstrip("/").lower()
         opportunity_id = existing["id"] if existing else _stable_id("opportunity", identity)
         opportunity = copy.deepcopy(opportunity)
+        if existing:
+            from opportunity_overrides import apply_locks
+            opportunity = apply_locks(existing["opportunity"], opportunity)
         facts = opportunity.pop(FACTS_FIELD, None)
         numeric_rows = opportunity.pop(NUMERIC_STYLE_FIELD, None)
         if facts is not None:
@@ -1955,6 +1958,10 @@ class StageVivaStorage:
             metadata = json.loads(meta[0]) if meta else {}
             if metadata.get("locked"):
                 return False
+            from institution_freshness import stale
+            if stale(metadata):
+                renewed=self.connection.execute("UPDATE scoring_institution_research SET status='queued',not_before=?,attempts=0,error=NULL,priority=MAX(priority,?),updated_at=? WHERE name_key=? AND style=? AND status IN ('complete','uncertain','failed')",(_utc_now(),priority,_utc_now(),key,style)).rowcount
+                if renewed: return True
             if metadata.get("context_confirmed") and (metadata.get("training_depth") not in {None, "unknown"} or type(metadata.get("company_score")) is int):
                 if not require_company_score or metadata.get("institution_kind") == "school" or type(metadata.get("company_score")) is int:
                     return False
@@ -2026,7 +2033,7 @@ class StageVivaStorage:
                 return None
             rows = self.connection.execute("""SELECT style FROM scoring_institution_research
                 WHERE name_key=? AND status IN ('queued','failed','uncertain','paused') AND not_before<=?
-                ORDER BY style LIMIT 9""", (first["name_key"], now)).fetchall()
+                ORDER BY style LIMIT 10""", (first["name_key"], now)).fetchall()
             token = uuid.uuid4().hex
             until = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
             styles = [r["style"] for r in rows]
@@ -2075,7 +2082,7 @@ class StageVivaStorage:
                     if tiers.get(style, "Unreviewed") == "Unreviewed" or rating.get("version") in {"institution-research-v3", RESEARCH_VERSION}:
                         tiers[style] = rating["tier"]
                     changed = True
-                    self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (job["name_key"], style, json.dumps({**rating, "locked": False})))
+                    self.connection.execute("INSERT OR REPLACE INTO scoring_institution_style_metadata VALUES (?, ?, ?)", (job["name_key"], style, json.dumps({**rating, "locked": False, "researched_at": _utc_now()})))
                     metadata_after[style] = {**rating, "locked": False}
                 state = "complete" if tiers.get(style, "Unreviewed") != "Unreviewed" or locked else "uncertain"
                 later = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
@@ -2149,9 +2156,10 @@ class StageVivaStorage:
                 row.update(override["row"], origin="admin_override")
             else:
                 row["origin"] = "calculated"
+        result["styles"] = [r for r in result["styles"] if not r.get("removed")]
         existing_styles = {r["style"] for r in result["styles"]}
         for style, override in overrides.items():
-            if style not in existing_styles and override.get("source_signature") == signature:
+            if style not in existing_styles and not override["row"].get("removed") and override.get("source_signature") == signature:
                 result["styles"].append({**override["row"], "origin": "admin_override"})
         if kind == "opportunity":
             for row in result["styles"]:
@@ -2197,7 +2205,7 @@ class StageVivaStorage:
             for r in current["styles"] if r.get("origin") == "admin_override"}
         before = {r["style"]: r for r in current["styles"]}
         calculated = {r["style"]: r for r in current["calculated_styles"]}
-        keys = ("score", "confidence", "importance", "reason", "evidence")
+        keys = ("score", "confidence", "importance", "primary", "reason", "evidence")
         for raw in rows:
             row = {**raw, "style": style_key(raw["style"])}
             style = row["style"]
@@ -2256,18 +2264,20 @@ class StageVivaStorage:
         target = self.get_opportunity_for_admin(opportunity_id)
         if not artist or not target or not target["visible"] or target.get("hidden_reason"):
             return None
+        v2 = bool(self.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone())
         a = self.get_evidence_assessment("artist", user_id, artist["dna"])
         o = self.get_evidence_assessment("opportunity", opportunity_id, target["opportunity"])
-        if a.get("version") != "career-dna-v1" or a.get("status") != "current":
+        if not v2 and (a.get("version") != "career-dna-v1" or a.get("status") != "current" or o.get("version") != "career-dna-v1" or o.get("status") != "current"):
             return None
-        if o.get("version") != "career-dna-v1" or o.get("status") != "current":
-            # Existing listings keep the established comparison until their
-            # saved announcement has current career evidence. Do not replace
-            # every older match with an empty numeric assessment at rollout.
-            return None
+        if v2:
+            # Unmigrated evidence stays pending; never fan out paid legacy
+            # comparisons or convert an old category into a new ability score.
+            for assessment in (a,o):
+                if assessment.get("version") != "career-dna-v1" or assessment.get("status") != "current":
+                    assessment["styles"]=[{**r,"score":None} for r in assessment.get("styles",[])]
         from career_rollout import numeric_match
-        result = numeric_match(artist["dna"], target["opportunity"], a, o, existing)
-        if result.get("career_match", {}).get("partial") and result.get("eligibility", {}).get("status") != "ineligible":
+        result = numeric_match(artist["dna"], target["opportunity"], a, o, existing, rubric="stageviva-career-v2" if v2 else "career-dna-v1")
+        if not v2 and result.get("career_match", {}).get("partial") and result.get("eligibility", {}).get("status") != "ineligible":
             # Gradual migration must not turn a usable saved comparison into
             # a blank percentage. A proven mandatory failure still overrides.
             return None

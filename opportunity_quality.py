@@ -35,7 +35,7 @@ def normalize_application_url(value: str) -> str:
 
 
 def normalize_application_fields(document: dict) -> None:
-    for section, key in (("application", "application_url"), ("source", "official_url")):
+    for section, key in (("application", "application_url"), ("application", "form_url"), ("source", "official_url")):
         field = document.get(section, {}).get(key)
         if isinstance(field, dict) and isinstance(field.get("value"), str):
             field["value"] = normalize_application_url(field["value"])

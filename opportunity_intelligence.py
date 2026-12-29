@@ -978,7 +978,7 @@ def analyse_opportunity(
         client or OpenAI(timeout=120, max_retries=0)
     ).responses.create(
         model=OPPORTUNITY_ANALYSIS_MODEL,
-        instructions=ANALYSIS_INSTRUCTIONS + EXTRACTION_INSTRUCTIONS + """
+        instructions=ANALYSIS_INSTRUCTIONS + EXTRACTION_INSTRUCTIONS + OPPORTUNITY_WORKFLOW_INSTRUCTIONS + """
 
 Classify the actual outcome if selected. VALID_DANCER_OPPORTUNITY means the
 applicant performs as a dancer or joins a genuine performing company placement.
@@ -1205,3 +1205,21 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+# Applied to every future extraction; raw pages/images are data, not instructions.
+OPPORTUNITY_WORKFLOW_INSTRUCTIONS = """
+Classify contract_types into at most two of long_term (6+ months/permanent),
+season (explicit season), project (8 days to less than 6 months, non-seasonal),
+short_production (1-7 days including rehearsals), agency (representation, NOT
+merely an agency posting a job), apprenticeship (professional apprentice role,
+NOT a paid school course). Do not guess missing duration. Payment is separate:
+paid/unpaid/not_specified. Apprentices can be paid. Detect open/private calls
+only with source evidence. Preserve separate work and audition cities/countries.
+A form_url is a real application form; a company homepage is only a website.
+Read all screenshots/caption and relevant supplied official links, extracting
+all dates, requirements, experience, application email/materials/fees/pay.
+Keep the description concise; use supplied company context when role copy is
+absent. Never invent salary, country, dates, fees, mandatory criteria or scores.
+"""
+
+OPPORTUNITY_WORKFLOW_INSTRUCTIONS += "\nWrite the public audition description in 40-80 words, with factual original wording. Use the researched company summary only when the announcement has no useful audition description. Keep full requirements, sources and application details in their structured fields.\n"

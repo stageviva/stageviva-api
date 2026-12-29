@@ -536,7 +536,7 @@ class ImportQueue:
                 self.update(job_id, status="analysing", message="Reading the announcement and linked application pages.")
                 opportunity = analyse_opportunity(url, listing_text=text, research_urls=links, listing_text_kind=kind)
                 opportunity.setdefault("stageviva_review", {})["required_content_version"] = "complete-opportunity-v1"
-                opportunity = prepare_publication(opportunity, job["reference_url"])
+                opportunity = prepare_publication(opportunity, job["reference_url"], institutions=self.storage.list_scoring_institutions(include_sources=False))
                 if screenshot_source(url):
                     for field in opportunity.get("source", {}).values():
                         if isinstance(field, dict) and str(field.get("value", "")).startswith(UPLOAD_PREFIX):
@@ -617,14 +617,14 @@ class ImportQueue:
         """
         jobs = self.db.execute("""SELECT * FROM opportunity_imports WHERE status='review'
             AND opportunity_json IS NOT NULL
-            AND COALESCE(json_extract(opportunity_json, '$.stageviva_review.review_policy'), '')<>?
-            ORDER BY created_at LIMIT 10""", (PUBLICATION_POLICY,)).fetchall()
+            AND (COALESCE(json_extract(opportunity_json, '$.stageviva_review.review_policy'), '')<>? OR (COALESCE(json_extract(opportunity_json, '$.stageviva_workflow.version'),'')<>'' AND updated_at<?))
+            ORDER BY updated_at LIMIT 10""", (PUBLICATION_POLICY,time.time()-300)).fetchall()
         released = 0
         for row in jobs:
             job = dict(row)
             original = json.loads(job["opportunity_json"])
             expected_hash = original.get("stageviva_review", {}).get("catalogue_snapshot_hash") or _record_hash(original)
-            prepared = prepare_publication(original, job["reference_url"])
+            prepared = prepare_publication(original, job["reference_url"], institutions=self.storage.list_scoring_institutions(include_sources=False))
             prepared.setdefault("stageviva_review", {})["review_policy"] = PUBLICATION_POLICY
             prepared["stageviva_review"]["catalogue_snapshot_hash"] = expected_hash
             current = self.storage.get_opportunity_for_admin(job["opportunity_id"]) if job["opportunity_id"] else None

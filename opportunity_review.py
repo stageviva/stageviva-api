@@ -5,6 +5,12 @@ from opportunity_policy import is_non_performer_opportunity, is_school_or_traini
 
 
 def publication_issues(opportunity: dict) -> list[dict]:
+    if opportunity.get("stageviva_workflow",{}).get("version"):
+        from opportunity_workspace import essentials, invalid_reason
+        issues=[{"code":"missing_"+r["code"],"field":r["code"],"message":"Add "+r["label"]+"."} for r in essentials(opportunity) if not r["complete"]]
+        if invalid_reason(opportunity): issues.append({"code":"invalid_opportunity","field":"title","message":invalid_reason(opportunity)})
+        if opportunity.get("stageviva_review",{}).get("conflicts"): issues.append({"code":"source_conflict","field":"deadline","message":"Source details conflict; resolve the conflicting values before publishing."})
+        return issues
     issues = []
     def add(code, field, message):
         issues.append({"code": code, "field": field, "message": message})

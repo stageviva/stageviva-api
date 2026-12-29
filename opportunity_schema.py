@@ -99,7 +99,7 @@ OPPORTUNITY_SCHEMA = _object({
         "country": _field(STRING),
         "city": _field(STRING),
         "venue": _field(STRING),
-        "audition_locations": _field(_string_array()),
+        "audition_locations": _field(_string_array()), "audition_city": _field(STRING), "audition_country": _field(STRING),
         "remote_application": _field(BOOL),
     }),
     "contract_and_compensation": _object({
@@ -108,7 +108,7 @@ OPPORTUNITY_SCHEMA = _object({
         "travel": _field(STRING), "visa_support": _field(STRING),
     }),
     "application": _object({
-        "method": _field(STRING), "application_url": _field(STRING),
+        "method": _field(STRING), "application_url": _field(STRING), "form_url": _field(STRING),
         "email": _field(STRING), "materials": _field(_string_array()),
         "audition_fee": _field(STRING),
     }),
@@ -125,6 +125,9 @@ OPPORTUNITY_SCHEMA = _object({
     "missing_information": _string_array(),
     "overall_confidence": {"type": "string", "enum": CONFIDENCE_LEVELS},
     "classification": _object({
+        "contract_types": {"type":"array","maxItems":2,"items":{"type":"string","enum":["long_term","season","project","short_production","agency","apprenticeship"]}},
+        "payment_status": {"type":"string","enum":["paid","unpaid","not_specified"]},
+        "call_type": {"type":"string","enum":["open","private","unknown"]},
         "track": {"type": "string", "enum": ["contract", "apprenticeship", "agency", "unknown"]},
         "categories": {"type": "array", "items": {"type": "string", "enum": ["ballet", "contemporary", "jazz", "commercial", "hip_hop", "ballroom_latin", "musical_theatre", "tap", "cruise", "acting", "singing", "modelling", "circus_acro", "agency", "performing_arts"]}},
         "ready_for_publication": BOOL,

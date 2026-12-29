@@ -16,13 +16,13 @@ from style_assessment import style_key
 
 VERSION = "career-dna-v1"
 STYLES = ("classical_ballet", "contemporary", "jazz", "commercial", "urban_dance",
-          "ballroom_latin", "tap", "acting", "singing")
+          "ballroom_latin", "tap", "acting", "singing", "acrobatics")
 ALIASES = {"ballet": "classical_ballet", "ballet_clasico": "classical_ballet",
            "contemporaneo": "contemporary", "contemporary_dance": "contemporary",
            "commercial_dance": "commercial", "hip_hop": "urban_dance", "hiphop": "urban_dance",
            "house": "urban_dance", "breaking": "urban_dance", "popping": "urban_dance",
            "ballroom": "ballroom_latin", "ballroom_and_latin": "ballroom_latin", "latin": "ballroom_latin", "salsa": "ballroom_latin",
-           "actuar": "acting", "interpretacion": "acting", "canto": "singing", "vocal": "singing"}
+           "actuar": "acting", "interpretacion": "acting", "canto": "singing", "vocal": "singing", "acro": "acrobatics", "acrobacias": "acrobatics", "gymnastics": "acrobatics", "tumbling": "acrobatics"}
 UNKNOWN = {"", "unknown", "not specified", "none", "n/a"}
 STAGES = {"recreational": (15, 25), "intermediate": (30, 40), "initial": (40, 50),
           "advanced": (50, 60)}
@@ -35,7 +35,7 @@ SECONDARY = {
                          "commercial": (35, 65), "tap": (30, 65)},
     "jazz": {"classical_ballet": (35, 60), "contemporary": (40, 65), "commercial": (35, 65)},
 }
-YEAR_ANCHORS = ((0, 0), (.5, 3), (1, 5), (2, 8), (3, 11), (5, 15), (8, 18), (12, 20))
+YEAR_ANCHORS = ((0, 0), (.5, 1), (1, 3), (2, 5), (3, 7), (5, 10), (8, 12))
 
 
 def norm(value):
@@ -142,7 +142,7 @@ def year_bonus(years):
     for (x1, y1), (x2, y2) in zip(YEAR_ANCHORS, YEAR_ANCHORS[1:]):
         if years <= x2:
             return y1 + max(0, years-x1)/(x2-x1)*(y2-y1)
-    return 20
+    return 12
 
 
 def bounded_score(raw):
@@ -255,8 +255,9 @@ def assess_artist(facts, institutions, today):
             # A company's repertoire does not prove the individual's disciplines.
             questions.append({"id": "credit_style:"+str(event.get("id")), "question": "Which disciplines did you actually perform in this credit?", "evidence": event["evidence"]})
     rows = []
-    for style, own in by_style.items():
+    for style, own in sorted(by_style.items(), key=lambda pair: not bool(pair[1])):
         if not own:
+            rows.append({"style":style,"score":None,"basis":"insufficient_evidence","importance":"not_applicable","confidence":"unknown","reason":"No confirmed training or performing evidence for this discipline.","evidence":[],"breakdown":{}})
             continue
         own = list({tuple(str(e.get(k, "")) for k in ("id", "kind", "institution", "programme", "production", "start_date", "end_date", "style", "style_origin")): e for e in own}.values())
         candidates, details, limited = [], [], False
