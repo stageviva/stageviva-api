@@ -261,6 +261,7 @@ def opportunity_card(match_item: dict[str, Any]) -> dict[str, Any]:
         "role_summary": role_summary if _known(role_summary) else "Performance opportunity",
         "deadline": "ASAP" if deadline.lower() in {"as soon as possible", "asap"} else deadline if _known(deadline) else "",
         "location": location,
+        "audition_dates": _known_list(opportunity, "dates", "audition_dates"),
         "match_score": None if assessment.get("confidence") == "insufficient" else overall.get("match_score"),
         "match_level": overall.get("match_level", "unknown"),
         "assessment_confidence": assessment.get("confidence"),

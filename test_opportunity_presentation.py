@@ -16,7 +16,7 @@ class OpportunityPresentationTest(unittest.TestCase):
                     "description": {"value": "A Broadway musical is casting dancers who sing."},
                     "opportunity_type": {"value": "Audition"},
                 },
-                "dates": {"application_deadline": {"value": "unknown"}},
+                "dates": {"application_deadline": {"value": "unknown"}, "audition_dates": {"value": ["2027-01-15", "unknown"]}},
                 "location": {"city": {"value": "New York"}, "country": {"value": "USA"}},
                 "contract_and_compensation": {"contract_type": {"value": "unknown"}},
             },
@@ -24,6 +24,7 @@ class OpportunityPresentationTest(unittest.TestCase):
         }
         card = opportunity_card(item)
         self.assertEqual(card["title"], "Dancers who sing for Broadway musical")
+        self.assertEqual(card["audition_dates"], ["2027-01-15"])
 
     def test_card_and_detail_share_clean_role_title_with_pay_separate(self) -> None:
         cases = (
