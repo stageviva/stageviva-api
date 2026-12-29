@@ -44,6 +44,15 @@ class SourceReferenceTest(unittest.TestCase):
         self.assertEqual(result["events"], [])
         self.assertEqual(result["grounding_report"]["rejected"][0]["id"], "foreign")
 
+    def test_hash_and_line_reference_without_display_prefix_is_still_document_bound(self):
+        ref = list(registry(SOURCE))[4]
+        for token in (ref.removeprefix("svref:"), "["+ref.removeprefix("svref:")+"]", ref.upper()):
+            result = grounded_facts({"events": [{"id":"contract","evidence":[token]}]},SOURCE)
+            self.assertEqual(result["events"][0]["evidence"],["Fictional Ballet | Company dancer"])
+        foreign = next(iter(registry("Entirely different document source"))).removeprefix("svref:")
+        for token in (foreign,"0005","[0005]","untrusted:0005"):
+            self.assertEqual(grounded_facts({"events":[{"id":"foreign","evidence":[token]}]},SOURCE)["events"],[])
+
     def test_model_copying_full_displayed_reference_still_resolves_literal_fragment(self):
         ref = list(registry(SOURCE))[4]
         for evidence in (f"[{ref}] Fictional Ballet | Company dancer", f"{ref} Fictional Ballet | Company dancer",

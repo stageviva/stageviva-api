@@ -249,10 +249,17 @@ def process_next(database_path, cv_path, *, extractor=None):
                 state, message = "superseded", "Source changed during analysis; newer data was preserved."
             else:
                 old = store.connection.execute("SELECT facts_json FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
-                facts = preserve_confirmations(facts, json.loads(old[0]) if old else {})
-                store.save_scoring_facts(kind, entity_id, facts, current, research_priority=2 if priority else 1)
-                state = "complete" if facts.get("events") or facts.get("requirements") else "needs_source"
-                message = "Private scores updated." if state == "complete" else "Source did not contain enough style evidence."
+                # A failed evidence check is not a new empty career. Keep the
+                # prior source-bound assessment instead of erasing its facts.
+                usable = bool(facts.get("events") or facts.get("requirements"))
+                rejected = facts.get("grounding_report", {}).get("rejected", [])
+                if not usable and rejected:
+                    state, message = "needs_source", "Evidence references could not be validated. Previous assessment preserved; saved CV remains available."
+                else:
+                    facts = preserve_confirmations(facts, json.loads(old[0]) if old else {})
+                    store.save_scoring_facts(kind, entity_id, facts, current, research_priority=2 if priority else 1)
+                    state = "complete" if facts.get("events") or facts.get("requirements") else "needs_source"
+                    message = "Private scores updated." if state == "complete" else "Source did not contain enough style evidence."
             store.connection.execute("UPDATE scoring_backfill_jobs SET status=?,message=?,source_kind=?,token=NULL,updated_at=? WHERE token=?", (state, message, source_kind, time.time(), token))
             store.connection.commit()
         finally:

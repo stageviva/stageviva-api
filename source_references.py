@@ -32,8 +32,11 @@ def resolve(document, source):
         if isinstance(value, str):
             # Models may copy the whole displayed '[id] literal text' line.
             # The document-bound ID selects the stored source, never its tail.
-            match = re.fullmatch(r"\[?(svref:[0-9a-f]{10}:\d{4,})\]?(?:\s+.*)?", value.strip(), re.I | re.S)
-            return refs.get(match[1].casefold(), value) if match else value
+            # Some structured responses omit the display prefix `svref:`.
+            # The complete document hash AND line id must still match exactly;
+            # a bare line number or a foreign document's reference is rejected.
+            match = re.fullmatch(r"\[?(?:svref:)?([0-9a-f]{10}:\d{4,})\]?(?:\s+.*)?", value.strip(), re.I | re.S)
+            return refs.get("svref:" + match[1].casefold(), value) if match else value
         if isinstance(value, list):
             return [evidence(item) for item in value]
         return value

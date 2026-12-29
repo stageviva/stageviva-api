@@ -82,6 +82,19 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(backfill.status(self.store)["counts"], {"superseded": 1})
         self.assertIsNone(self.store.connection.execute("SELECT 1 FROM evidence_assessments WHERE entity_id=?", (self.uid,)).fetchone())
 
+    def test_rejected_new_evidence_never_erases_the_previous_assessment(self):
+        previous=facts([event()])
+        document=backfill.document_for(self.store,"artist",self.uid)
+        self.store.save_scoring_facts("artist",self.uid,previous,document)
+        self.store.connection.commit()
+        backfill.enqueue_source_repair(self.store,self.uid)
+        rejected={"events":[],"requirements":[],"grounding_report":{"accepted_events":0,"rejected":[{"id":"training","reason":"Unmatched source"}]}}
+        self.assertTrue(self.run_job(lambda *_:copy.deepcopy(rejected)))
+        saved=self.store.connection.execute("SELECT facts_json FROM evidence_assessments WHERE kind='artist' AND entity_id=?",(self.uid,)).fetchone()
+        self.assertEqual(json.loads(saved[0]),previous)
+        self.assertEqual(backfill.status(self.store)["counts"],{"needs_source":1})
+        self.assertIn("Previous assessment preserved",backfill.status(self.store)["jobs"][0]["message"])
+
     def test_failure_does_not_repeat_a_paid_call_or_expose_error_text(self):
         backfill.enqueue_all(self.store)
         fake = Mock(side_effect=RuntimeError("SECRET provider message"))
@@ -198,7 +211,7 @@ class BackfillTest(unittest.TestCase):
         assessment = self.store.get_evidence_assessment("artist", self.uid, document)
         self.assertEqual(assessment["facts"]["events"][0]["kind"], "vocational")
         self.assertEqual(assessment["facts"]["events"][0]["training_stage"], "unknown")
-        self.assertEqual(self.store.connection.execute("SELECT COUNT(*) FROM scoring_institution_research").fetchone()[0], 9)
+        self.assertEqual(self.store.connection.execute("SELECT COUNT(*) FROM scoring_institution_research").fetchone()[0], 10)
         again = self.store.get_evidence_assessment("artist", self.uid, document)
         self.assertEqual(assessment["calculation_signature"], again["calculation_signature"])
 
