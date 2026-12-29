@@ -304,13 +304,13 @@ def _access_for_user(user: dict[str, Any]) -> dict[str, Any]:
     return {
         "membership_tier": tier,
         "opportunities": {
-            "release": "immediate" if immediate_access else "weekly_monday",
+            "release": "immediate" if immediate_access else "live_top_three",
             "show_full_details": immediate_access,
             "show_company_or_role_before_release": immediate_access,
             "show_apply_link_before_release": immediate_access,
         },
         "matches": {
-            "realtime": immediate_access,
+            "realtime": True,
             "full_list": immediate_access,
             "explain_match_gaps": immediate_access,
         },
@@ -412,7 +412,6 @@ def _weekly_release_start() -> str:
 def _released_match_ids(user: dict[str, Any], storage: StageVivaStorage, matches: list[dict[str, Any]]) -> set[str]:
     if _is_immediate_access_user(user):
         return {str(item["opportunity_id"]) for item in matches}
-    job = storage.get_cv_analysis(user["id"])
     candidates = [item for item in matches
                   if _is_actionable_match(item["match"])
                   and item["match"].get("stageviva_assessment", {}).get("confidence") != "insufficient"
@@ -422,12 +421,10 @@ def _released_match_ids(user: dict[str, Any], storage: StageVivaStorage, matches
                   and is_current_opportunity(item["opportunity"])
                   and not is_school_or_training_opportunity(item["opportunity"])
                   and not is_non_performer_opportunity(item["opportunity"])]
-    candidates.sort(key=lambda item: item["match"]["overall"]["match_score"], reverse=True)
-    return storage.weekly_released_match_ids(
-        user["id"], _weekly_release_start(), [str(item["opportunity_id"]) for item in candidates],
-        finalize=not job or job["status"] not in {"processing", "matching"},
-        repair=True,
-    )
+    # Access follows the three strongest current results. Filters never create
+    # a different free selection, and historical weekly snapshots are ignored.
+    candidates.sort(key=lambda item: (-item["match"]["overall"]["match_score"], str(item["opportunity_id"])))
+    return set(list(dict.fromkeys(str(item["opportunity_id"]) for item in candidates))[:3])
 
 
 def _locked_match_payload(item: dict[str, Any]) -> dict[str, Any]:
@@ -461,8 +458,7 @@ def _present_matches_for_user(
         item if str(item["opportunity_id"]) in released else _locked_match_payload(item)
         for item in presented
     ]
-    # Keep the weekly free selection ahead of teasers, including when a new
-    # Premium opportunity ranks higher after this week's selection was saved.
+    # Keep the current free top three ahead of locked previews.
     result.sort(key=lambda item: item.get("locked") is True)
     return result
 
@@ -2391,7 +2387,7 @@ def get_opportunity(
             if not _is_immediate_access_user(user) and opportunity_id not in released:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="This Premium match unlocks with Premium or on your next Monday release.",
+                    detail="This match is outside your current free top three. Premium gives you full access.",
                 )
             return opportunity_detail(item, legacy_application=not verified_application)
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Opportunity not found.")
@@ -3332,7 +3328,10 @@ def list_notifications(user: CurrentUser, storage: Storage) -> list[dict[str, An
     } for item in storage.list_deadline_reminders_for_user(user["id"])]
     if _is_immediate_access_user(user):
         return deadline_reminders + notifications
-    return [_generic_basic_notification(item) for item in notifications]
+    current_matches = _apply_current_location_guards(user, storage, storage.list_matches_for_user(user["id"]))
+    released = _released_match_ids(user, storage, current_matches)
+    return [{**item, "locked": False} if str(item["opportunity_id"]) in released
+            else _generic_basic_notification(item) for item in notifications]
 
 
 @app.post("/notifications/{notification_id}/read")

@@ -573,7 +573,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn("Headshot", [item["area"] for item in response.json()["items"]])
 
-    def test_free_access_is_ready_for_the_weekly_release_model(self) -> None:
+    def test_free_access_uses_the_live_top_three_model(self) -> None:
         token = self.register("free@example.com", "Free Artist")
         headers = {"Authorization": f"Bearer {token}"}
         storage = api.StageVivaStorage(api.DATABASE_PATH)
@@ -585,7 +585,8 @@ class ApiTest(unittest.TestCase):
             storage.close()
         access = self.client.get("/me/access", headers=headers)
         self.assertEqual(access.status_code, 200, access.text)
-        self.assertEqual(access.json()["opportunities"]["release"], "weekly_monday")
+        self.assertEqual(access.json()["opportunities"]["release"], "live_top_three")
+        self.assertTrue(access.json()["matches"]["realtime"])
         self.assertFalse(access.json()["opportunities"]["show_company_or_role_before_release"])
 
     def test_basic_user_can_save_and_track_but_premium_tools_are_locked(self) -> None:
@@ -699,7 +700,8 @@ class ApiTest(unittest.TestCase):
         ids = [self.seed_tracker_opportunity(user_id, f"tracker-{index}") for index in range(4)]
         storage = api.StageVivaStorage(api.DATABASE_PATH)
         try:
-            released = storage.weekly_released_match_ids(user_id, api._weekly_release_start(), ids)
+            user = storage.get_user(user_id)
+            released = api._released_match_ids(user, storage, storage.list_matches_for_user(user_id))
         finally:
             storage.close()
         locked_id = next(value for value in ids if value not in released)

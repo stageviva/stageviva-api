@@ -215,7 +215,7 @@ class CvUploadSafetyTest(unittest.TestCase):
         self.assertEqual(result["matched_opportunities"], 1)
         storage.upsert_match.assert_called_once()
 
-    def test_existing_basic_weekly_release_survives_match_preparation(self):
+    def test_historical_weekly_ids_do_not_grant_access_without_current_matches(self):
         storage = StageVivaStorage(self.database)
         try:
             week = api._weekly_release_start()
@@ -223,6 +223,7 @@ class CvUploadSafetyTest(unittest.TestCase):
             storage.start_cv_analysis(self.user_id)
             storage.mark_cv_profile_ready(self.user_id)
             user = storage.get_user(self.user_id)
-            self.assertEqual(api._released_match_ids(user, storage, []), before)
+            self.assertEqual(before, {"existing-match"})
+            self.assertEqual(api._released_match_ids(user, storage, []), set())
         finally:
             storage.close()
