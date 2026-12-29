@@ -129,6 +129,14 @@ def compare(a, o, artist=None, opportunity=None):
                 "importance": importance,
                 "_alternative_fit": fit,
                 "_is_alternative": True,
+                "_question": next(
+                    (
+                        row
+                        for row in alternatives
+                        if condition_fit(artist_fact(artist, a, row), row) is None
+                    ),
+                    alternatives[0],
+                ),
             }
         )
     for c in sorted(
@@ -167,7 +175,7 @@ def compare(a, o, artist=None, opportunity=None):
             pending |= fit is None
             if fit is None:
                 missing.append("condition:" + key(c.get("name")))
-                questions.append(condition_question(c))
+                questions.append(condition_question(c.get("_question", c)))
         elif importance == "preferred":
             preferred.append(fit)
         if fit is not None and importance in {"mandatory", "preferred"}:

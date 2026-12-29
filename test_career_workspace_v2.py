@@ -246,12 +246,45 @@ class MatchingV2Test(unittest.TestCase):
         o["facts"]["equal_primary_disciplines"] = True
         self.assertIsNotNone(compare(a, o)["match_score"])
 
+    def test_unknown_alternative_question_can_be_answered_and_resolved(self):
+        a = {"styles": [style("classical_ballet", 75)], "facts": {}}
+        o = {
+            "styles": [style("classical_ballet", 75)],
+            "facts": {
+                "conditions": [
+                    condition(importance="mandatory", alternative_group="either"),
+                    condition(
+                        name="pointe",
+                        importance="mandatory",
+                        alternative_group="either",
+                    ),
+                ]
+            },
+        }
+        pending = compare(a, o)
+        self.assertIn("partnering", pending["questions"][0]["id"])
+        self.assertNotIn("_or_", pending["questions"][0]["id"])
+        self.assertEqual(
+            compare(a, o, {"matching_facts": {"capability:partnering": True}})[
+                "eligibility"
+            ],
+            "eligible",
+        )
+
     def test_historical_curriculum_identity_is_preserved_when_explicit(self):
         from career_dna import research_reference
         from institution_identity import reference_key
-        e={"institution":"Example School","kind":"vocational","programme":"Ballet Diploma","cohort":"former syllabus"}
-        f={**e,"cohort":"revised syllabus"}
-        self.assertNotEqual(reference_key(research_reference(e)),reference_key(research_reference(f)))
+
+        e = {
+            "institution": "Example School",
+            "kind": "vocational",
+            "programme": "Ballet Diploma",
+            "cohort": "former syllabus",
+        }
+        f = {**e, "cohort": "revised syllabus"}
+        self.assertNotEqual(
+            reference_key(research_reference(e)), reference_key(research_reference(f))
+        )
 
     def test_ten_independent_unknown_scores(self):
         rows = assess_artist(
