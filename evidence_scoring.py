@@ -43,7 +43,7 @@ EVENT = obj({
     "paid": {"type": ["boolean", "null"]},
     "performing": {"type": ["boolean", "null"]},
     "evidence": QUOTES,
-    "programme": STRING, "campus": STRING, "production": STRING,
+    "programme": STRING, "campus": STRING, "cohort": STRING, "production": STRING,
     "training_stage": {"type": "string", "enum": ["recreational", "intermediate", "initial", "advanced", "graduated", "unknown"]},
     "role_responsibility": {"type": "string", "enum": ["background", "ensemble", "featured", "soloist", "principal", "unknown"]},
     "achievement_strength": {"type": "string", "enum": ["participation", "award", "win", "exceptional", "unknown"]},
@@ -809,3 +809,5 @@ compulsory for that exact completed programme/cohort, not an optional offering.
 """
 
 EXTRACTION_INSTRUCTIONS += "\nFor source-explicit alternatives across different requirements (pointe OR partnering), give their conditions the same alternative_group identifier. Empty string otherwise. Never turn alternatives into multiple mandatory gates.\n"
+
+ARTIST_EXTRACTION_INSTRUCTIONS += "\nSet cohort to unknown normally. Only use a cohort qualifier where the CV explicitly identifies a distinct historical programme/curriculum cohort; a graduation year alone does not require a separate school report. Retain the original event dates for historical context.\n"

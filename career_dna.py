@@ -58,7 +58,7 @@ def research_reference(event):
     name = str(event.get("institution") or "").strip()
     if norm(name) in UNKNOWN:
         return ""
-    fields = ("programme", "campus") if event.get("kind") in {"vocational", "trainee", "short_course"} else ()
+    fields = ("programme", "campus", "cohort") if event.get("kind") in {"vocational", "trainee", "short_course"} else ()
     context = [f"{key}: {str(event[key]).strip()}" for key in fields if norm(event.get(key)) not in UNKNOWN]
     return name + (" [" + "; ".join(context) + "]" if context else "")
 

@@ -246,6 +246,13 @@ class MatchingV2Test(unittest.TestCase):
         o["facts"]["equal_primary_disciplines"] = True
         self.assertIsNotNone(compare(a, o)["match_score"])
 
+    def test_historical_curriculum_identity_is_preserved_when_explicit(self):
+        from career_dna import research_reference
+        from institution_identity import reference_key
+        e={"institution":"Example School","kind":"vocational","programme":"Ballet Diploma","cohort":"former syllabus"}
+        f={**e,"cohort":"revised syllabus"}
+        self.assertNotEqual(reference_key(research_reference(e)),reference_key(research_reference(f)))
+
     def test_ten_independent_unknown_scores(self):
         rows = assess_artist(
             {"events": [], "engine_version": "career-dna-v1"}, [], date.today()

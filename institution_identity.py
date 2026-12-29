@@ -32,6 +32,6 @@ def qualification_terms(value):
 def reference_key(value):
     text = text_key(value)
     institution = re.sub(r"[^\w]+", " ", text.split("[", 1)[0]).strip()
-    qualifiers = re.findall(r"(programme|campus|production):\s*([^;\]]+)", text)
+    qualifiers = re.findall(r"(programme|campus|cohort|production):\s*([^;\]]+)", text)
     return institution, tuple(sorted((kind, tuple(sorted(qualification_terms(title))) if kind == "programme"
                                      else tuple(re.findall(r"\w+", title))) for kind, title in qualifiers))
