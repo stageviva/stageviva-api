@@ -2768,7 +2768,38 @@ def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storag
     result["refresh_status"] = row[0] if row else None
     saved = storage.connection.execute("SELECT json_extract(facts_json,'$.engine_version') FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
     result["source_refresh_requires_ai"] = bool(saved and saved[0] == "career-dna-v1")
+    result["confirmation_questions"] = profile_fact_questions(result.get("facts", {}))[:5] if kind == "artist" and result["status"] == "current" else []
     return result
+
+
+class AdminFactAnswers(BaseModel):
+    calculation_signature: str
+    answers: list[dict[str, str]] = Field(min_length=1, max_length=5)
+
+
+@app.post("/admin/style-assessments/artist/{entity_id}/answers")
+def admin_record_artist_fact_answers(entity_id: str, payload: AdminFactAnswers, owner: OwnerUser, storage: Storage) -> dict:
+    # Serialise the revision check and write: two owner tabs cannot confirm
+    # against the same snapshot and silently overwrite each other's answers.
+    storage.connection.execute("BEGIN IMMEDIATE")
+    try:
+        document = _numeric_assessment_document("artist", entity_id, storage)
+        current = storage.get_evidence_assessment("artist", entity_id, document, repair=False)
+        if current["status"] != "current" or current["calculation_signature"] != payload.calculation_signature:
+            raise HTTPException(409, "The CV evidence changed. Reload before recording the answer.")
+        try:
+            facts, applied = apply_fact_answers(current["facts"], payload.answers)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        if not applied:
+            raise HTTPException(422, "Choose an answer to a current missing-information question.")
+        facts["confirmation_audit"] = [*facts.get("confirmation_audit", []), {"actor": owner["id"], "at": datetime.now(timezone.utc).isoformat(), "answers": payload.answers, "source": "Owner recorded performer confirmation"}][-20:]
+        storage.save_scoring_facts("artist", entity_id, facts, document)
+        storage.connection.commit()
+    except Exception:
+        storage.connection.rollback()
+        raise
+    return admin_numeric_assessment("artist", entity_id, owner, storage)
 
 
 @app.post("/admin/style-assessments/artist/{entity_id}/refresh-source")

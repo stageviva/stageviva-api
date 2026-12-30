@@ -10,6 +10,16 @@ def facts(**changes):
 
 
 class CareerFactNormalisationTest(unittest.TestCase):
+    def test_named_student_performance_keeps_its_own_literal_year(self):
+        event={"id":"student-role","kind":"student","production":"Giselle","start_date":"2024","end_date":"2024","evidence":["Albrecht — Giselle (2026)","Diploma 2023 - 2026"]}
+        corrected=normalise(facts(events=[event]))
+        self.assertEqual(corrected["events"][0]["start_date"],"2026")
+        self.assertEqual(normalise(corrected),corrected)
+        professional={**event,"kind":"professional"}
+        self.assertEqual(normalise(facts(events=[professional]))["events"][0]["start_date"],"2024")
+        confirmed={**event,"confirmed_fields":["start_date","end_date"]}
+        self.assertEqual(normalise(facts(events=[confirmed]))["events"][0]["start_date"],"2024")
+
     def test_formal_quoted_diploma_is_training_not_a_bare_skill(self):
         raw = facts(events=[{"id": "college", "kind": "listed", "institution": "Fictional College",
             "programme": "Trinity Level 6 Diploma", "training_stage": "unknown",

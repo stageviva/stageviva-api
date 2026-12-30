@@ -16,6 +16,20 @@ def normalise(facts):
             event["extraction_kind"] = "listed"
             event["kind"] = "teaching" if re.search(r"\b(teaching|teacher)\b", evidence) else "vocational"
             notes.append("Formal qualification classified separately from a skill listing: " + str(event.get("id", "")))
+        # A named student performance's explicit year wins over an unrelated
+        # date elsewhere in a multi-column CV. Never rewrite employment spans.
+        production = str(event.get("production") or "").strip()
+        if event.get("kind") == "student" and production.casefold() not in {"", "unknown"}:
+            years = set()
+            for quote in event.get("evidence", []):
+                if production.casefold() in quote.casefold():
+                    years.update(re.findall(r"\((20\d{2}|19\d{2})\)", quote))
+            if len(years) == 1:
+                year = next(iter(years))
+                fields = [k for k in ("start_date", "end_date") if re.fullmatch(r"\d{4}", str(event.get(k, ""))) and event[k] != year and k not in event.get("confirmed_fields", [])]
+                if fields:
+                    event.update({k: year for k in fields})
+                    notes.append("Student performance year restored from its named source line: " + str(event.get("id", "")))
     conditions, dates = [], result.setdefault("non_employment_dates", [])
     from evidence_scoring import stated_experience_years
     for condition in result.get("conditions", []):

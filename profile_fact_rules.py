@@ -1,7 +1,7 @@
 """Source-led profile question catalogue. Never infers a performer's level."""
 import re
 
-STYLE_OPTIONS = ["Ballet", "Contemporary", "Jazz", "Commercial", "Urban dance", "Ballroom and Latin", "Tap", "Acting", "Singing"]
+STYLE_OPTIONS = ["Ballet", "Contemporary", "Jazz", "Commercial", "Urban dance", "Ballroom and Latin", "Tap", "Acting", "Singing", "Acrobatics"]
 TRAINING_OPTIONS = ["Recreational/basic", "Intermediate classes", "Initial professional stage", "Advanced professional stage", "Graduated"]
 KIND_OPTIONS = ["Paid professional performance", "Unpaid professional performance", "Student performance", "Teaching / non-performing work"]
 

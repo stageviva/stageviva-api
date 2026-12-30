@@ -18,7 +18,8 @@ VERSION = "career-dna-v1"
 STYLES = ("classical_ballet", "contemporary", "jazz", "commercial", "urban_dance",
           "ballroom_latin", "tap", "acting", "singing", "acrobatics")
 ALIASES = {"ballet": "classical_ballet", "ballet_clasico": "classical_ballet",
-           "contemporaneo": "contemporary", "contemporary_dance": "contemporary",
+           "contemporaneo": "contemporary", "contemporary_dance": "contemporary", "contemporary_creation": "contemporary",
+           "acting_character_work": "acting", "acting_and_character_work": "acting",
            "commercial_dance": "commercial", "hip_hop": "urban_dance", "hiphop": "urban_dance",
            "house": "urban_dance", "breaking": "urban_dance", "popping": "urban_dance",
            "ballroom": "ballroom_latin", "ballroom_and_latin": "ballroom_latin", "latin": "ballroom_latin", "salsa": "ballroom_latin",
