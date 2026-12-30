@@ -25,8 +25,10 @@ def access(storage, user_id):
         saved = {}
     enabled = saved.get("enabled") is True
     propose = enabled and saved.get("submit_proposals") is True
-    return {"role": ROLE if enabled else None, "read_only": not propose,
-            "can_submit_proposals": propose, "scopes": [*SCOPES, *(["research:propose"] if propose else [])] if enabled else [], "enabled": enabled}
+    drafts = enabled and saved.get("create_drafts") is True
+    return {"role": ROLE if enabled else None, "read_only": not (propose or drafts),
+            "can_submit_proposals": propose, "can_create_drafts": drafts,
+            "scopes": [*SCOPES, *(["research:propose"] if propose else []), *(["opportunities:draft:create"] if drafts else [])] if enabled else [], "enabled": enabled}
 
 
 def scrub(data):
@@ -40,7 +42,8 @@ def scrub(data):
 class ResearchAccessChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
-    submit_proposals: bool = False
+    submit_proposals: bool | None = None
+    create_drafts: bool | None = None
 
 
 def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
@@ -89,8 +92,10 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
         key = f"research-access:{user_id}"
         previous = storage.connection.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
         saved = json.loads(previous[0]) if previous else {}
-        entry = {"actor": owner["id"], "enabled": payload.enabled, "submit_proposals": payload.enabled and payload.submit_proposals, "at": datetime.now(timezone.utc).isoformat()}
-        saved = {"enabled": payload.enabled, "submit_proposals": entry["submit_proposals"], "audit": [*saved.get("audit", []), entry][-50:]}
+        propose = payload.submit_proposals if payload.submit_proposals is not None else saved.get("submit_proposals", False)
+        drafts = payload.create_drafts if payload.create_drafts is not None else saved.get("create_drafts", False)
+        entry = {"actor": owner["id"], "enabled": payload.enabled, "submit_proposals": payload.enabled and propose, "create_drafts": payload.enabled and drafts, "at": datetime.now(timezone.utc).isoformat()}
+        saved = {**entry, "audit": [*saved.get("audit", []), entry][-50:]}
         storage.connection.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(saved)))
         storage.connection.commit()
         return result(access(storage, user_id))
@@ -150,3 +155,5 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
 
     from research_proposals import register as register_proposals
     register_proposals(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub)
+    from research_drafts import register as register_drafts
+    register_drafts(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub, imports_dir)

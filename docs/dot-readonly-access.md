@@ -39,3 +39,18 @@ Proposals persist in StageViva, appear under the reader's **Proposals** tab and 
 Choose one saved opportunity in Missing essentials and one pending school/company. Dot reads existing evidence, investigates legitimate accessible sources, and returns verified differences, source URLs/quotes, confidence, suggested corrections and unresolved blockers. No opportunity or institution writes, paid extraction, final matching calculation, or scheduling. Only after this test do we implement the separate creation/source-upload/analysis workflow and test automatic publication against the same server essentials and duplicate controls as manual imports.
 
 Do not mark Dot connected or turn on public V2 matching merely because this reader account exists.
+
+## Draft-only creation trial
+
+The founder can enable **opportunity draft creation** for the separate account in Members → Dot research access. It is an independent `opportunities:draft:create` scope. Toggling it preserves proposal access; disabling all research access revokes both optional scopes immediately. Existing accounts do not gain draft creation automatically.
+
+Dot opens **Drafts → New opportunity draft**, fills the opportunity fields using its own researched evidence, and saves the original text, links and/or up to five PNG/JPEG/WebP screenshots (8 MB each, 20 MB total). This first step does **not** make StageViva read screenshots or browse the links again: Dot supplies the researched fields. It performs no additional paid extraction or matching. Date fields are distinct; unknown data and discipline levels may remain blank. A proposed 1–100 level requires supporting evidence. Use at most two primary styles (three only if explicitly equally central) and three secondary styles, and at most two contract types.
+
+- `POST /research/drafts` accepts multipart `payload` (strict JSON fields) and optional `screenshots`; no publish/visibility/catalogue-ID fields are accepted.
+- `GET /research/drafts` and `GET /research/drafts/{id}` provide the saved draft and the same artist-facing detail presentation in preview mode.
+- Screenshot URLs require the research role and are confined to the exact draft's persistent private directory.
+- Owner reads are `GET /admin/research-drafts` and `GET /admin/research-drafts/{id}`, with protected screenshot routes. The owner inbox is under Opportunities → Schools & companies → Opportunity drafts.
+
+Draft input, proposed document, actor/time, source attachments and missing essentials persist separately under the research-draft namespace. There is deliberately **no** production opportunities row, import job, scoring assessment/cache update, research job or matching notification. Status is always `draft`, `visible=false`, `published=false`, even when every publication essential is present. Existing import/background publication routines cannot select these records. There is no edit/promote/publish endpoint in this trial. Identical retries return the same draft; matching existing titles/specific source URLs produce warnings without overwriting existing listings. There is no owner-write fallback that silently uses founder privileges.
+
+For the first real trial, Dot should choose one genuine announcement not already in the catalogue, save exactly one draft, reopen it to verify its fields and sources, and report its title, draft status and any duplicate/missing-info warnings. Then the founder verifies it in the read-only owner inbox and confirms the live catalogue has no new listing. Do not copy the existing Skopje record just to produce a new trial entry. Publication, converting a draft into catalogue content, editing existing opportunities and using pending institution proposals in matching remain separate future steps.
