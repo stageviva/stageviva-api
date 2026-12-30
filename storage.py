@@ -2107,14 +2107,14 @@ class StageVivaStorage:
             "Waiting for the AI allowance to reset" if paused else "Research unavailable; an automatic retry is scheduled", _utc_now(), job["name_key"], job["token"]))
         self.connection.commit()
 
-    def get_evidence_assessment(self, kind: str, entity_id: str, document: dict) -> dict:
+    def get_evidence_assessment(self, kind: str, entity_id: str, document: dict, *, repair: bool = True) -> dict:
         record = self.connection.execute("SELECT * FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
         signature = document_signature(document)
         outdated = bool(record and record["source_signature"] != signature)
         facts = json.loads(record["facts_json"]) if record and not outdated else legacy_facts(document, kind)
         from career_fact_normalisation import normalise as normalise_career_facts
         repaired = normalise_career_facts(facts)
-        if record and not outdated and repaired != facts:
+        if repair and record and not outdated and repaired != facts:
             # Repair deterministic interpretation of already verified evidence;
             # no new AI call, public edit or owner-score override is involved.
             changed = self.connection.execute("UPDATE evidence_assessments SET facts_json=? WHERE kind=? AND entity_id=? AND source_signature=? AND facts_json=?",

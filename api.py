@@ -782,8 +782,9 @@ def login(payload: LoginRequest, storage: Storage) -> dict[str, Any]:
 
 
 @app.get("/me")
-def me(user: CurrentUser) -> dict[str, Any]:
-    return _public_user(user)
+def me(user: CurrentUser, storage: Storage) -> dict[str, Any]:
+    from research_access import access as research_access_for
+    return {**_public_user(user), "research_access": research_access_for(storage, user["id"])}
 
 
 @app.get("/me/access")
@@ -3427,3 +3428,6 @@ def test_native_push_token_now(user: CurrentUser, storage: Storage) -> dict[str,
 
 from opportunity_workspace_api import register as register_opportunity_workspace
 register_opportunity_workspace(app, OwnerUser, Storage, _admin_opportunity_view, IMPORTS_DIR)
+
+from research_access import register as register_research_access
+register_research_access(app, CurrentUser, OwnerUser, Storage, lambda: IMPORTS_DIR, _is_owner_email)
