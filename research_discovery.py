@@ -148,6 +148,8 @@ def register(app,CurrentUser,Reader,OwnerUser,Storage,access,scrub):
   except Exception:storage.connection.rollback();raise
  @app.post("/research/duplicate-check")
  def check(payload:Candidate,user:Reader,storage:Storage):return response({"matches":duplicate_matches(storage,payload.title,payload.source_urls),"read_only":True})
+ @app.post("/admin/research-duplicate-check")
+ def owner_check(payload:Candidate,owner:OwnerUser,storage:Storage):return response({"matches":duplicate_matches(storage,payload.title,payload.source_urls),"read_only":True})
  @app.post("/research/discovery-runs")
  def begin(payload:Begin,user:Writer,storage:Storage):
   storage.connection.execute("BEGIN IMMEDIATE")

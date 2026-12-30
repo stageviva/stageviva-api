@@ -129,6 +129,13 @@ class DiscoveryTest(unittest.TestCase):
   self.enable(create_drafts=False)
   self.assertEqual(self.client.patch(url,headers=self.reader_headers,json={**body,"revision":draft["revision"]}).status_code,403)
   self.assertEqual(self.snapshot(),before)
+ def test_owner_duplicate_check_uses_owner_access_without_impersonating_dot(self):
+  self.prepare();self.enable(create_drafts=True);before=self.snapshot()
+  result=self.client.post("/admin/research-duplicate-check",headers=self.headers,json={"title":"Company dancers"})
+  self.assertEqual(result.status_code,200,result.text)
+  self.assertEqual(result.json()["matches"][0]["kind"],"catalogue")
+  self.assertEqual(self.client.post("/admin/research-duplicate-check",headers=self.reader_headers,json={"title":"Company dancers"}).status_code,403)
+  self.assertEqual(self.snapshot(),before)
  def test_generic_homepage_does_not_merge_unrelated_roles_and_secret_urls_rejected(self):
   self.prepare();self.enable(create_drafts=True)
   self.post({"title":"Ballet dancer role","source_urls":["https://synthetic.example/"]})
