@@ -2768,6 +2768,7 @@ def admin_numeric_assessment(kind: str, entity_id: str, admin: OwnerUser, storag
     result["refresh_status"] = row[0] if row else None
     saved = storage.connection.execute("SELECT json_extract(facts_json,'$.engine_version') FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
     result["source_refresh_requires_ai"] = bool(saved and saved[0] == "career-dna-v1")
+    result["source_refresh_available"] = kind != "artist" or _latest_cv_path(entity_id) is not None
     result["confirmation_questions"] = profile_fact_questions(result.get("facts", {}))[:5] if kind == "artist" and result["status"] == "current" else []
     return result
 
@@ -3462,3 +3463,8 @@ register_opportunity_workspace(app, OwnerUser, Storage, _admin_opportunity_view,
 
 from research_access import register as register_research_access
 register_research_access(app, CurrentUser, OwnerUser, Storage, lambda: IMPORTS_DIR, _is_owner_email)
+
+
+# Manual onboarding shares the stored profile, research queue and matching worker.
+import questionnaire_profile
+questionnaire_profile.register(app, CurrentUser, Storage)

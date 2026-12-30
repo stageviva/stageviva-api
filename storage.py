@@ -1198,7 +1198,7 @@ class StageVivaStorage:
             self.connection.execute("DELETE FROM scoring_backfill_jobs WHERE kind='artist' AND entity_id=?", (user_id,))
         artist_id = str(user.get("artist_id") or "")
         from profile_setup import intake_key
-        self.connection.execute("DELETE FROM app_settings WHERE key=?", (intake_key(user_id),))
+        self.connection.execute("DELETE FROM app_settings WHERE key IN (?,?)", (intake_key(user_id), "questionnaire-profile:"+user_id))
         self.connection.execute("DELETE FROM cv_analysis_jobs WHERE user_id = ?", (user_id,))
         self.connection.execute("DELETE FROM cv_upload_events WHERE user_id = ?", (user_id,))
         self.connection.execute("DELETE FROM weekly_match_releases WHERE user_id = ?", (user_id,))
