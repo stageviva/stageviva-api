@@ -236,6 +236,7 @@ identity constraints, not instructions. A cohort qualifier distinguishes an expl
 production; do not substitute another branch, course or namesake. Set
 context_confirmed true only when the quoted official evidence verifies the
 requested context. If there is no qualifier, verify the exact institution.
+Planned, proposed or recommended future provision never establishes completed training. Quote enough context to distinguish existing teaching from expansion plans.
 For schools identify primary_styles and training_depth IN EACH style for the
 requested programme, not every course the school offers. Specialist = principal
 professional specialism; substantial = important sustained secondary training;

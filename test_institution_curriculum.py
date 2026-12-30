@@ -10,6 +10,8 @@ class CurriculumGuardTest(unittest.TestCase):
   self.assertIsNone(training_range({"kind":"vocational","training_stage":"graduated"},"acrobatics",school))
   meta["locked"]=True
   self.assertEqual(training_range({"kind":"vocational","training_stage":"graduated"},"acrobatics",school),(25,40))
+ def test_abbreviated_acro_and_wrapped_lines_preserve_future_context(self):
+  self.assertTrue(planned_only("acrobatics",[{"quote":"Leaders need to expand provision so students can\n begin specialist skills, including acro and aerial hoop."}]))
  def test_actual_syllabus_and_independent_actual_provision_survive(self):
   actual={"quote":"Students will study acrobatics as part of the full-time course."}
   self.assertFalse(planned_only("acrobatics",[actual]))

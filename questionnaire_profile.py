@@ -70,6 +70,7 @@ class Intake(Strict):
     languages: list[Text] = Field(default_factory=list, max_length=200)
     work_rights: list[Text] = Field(default_factory=list, max_length=100)
     styles: list[Style] = Field(default_factory=list, max_length=10)
+    strongest_styles: list[Style] = Field(default_factory=list, max_length=3)
     specialties: list[Text] = Field(default_factory=list, max_length=50)
     training: list[Training] = Field(default_factory=list, max_length=20)
     credits: list[Credit] = Field(default_factory=list, max_length=40)
@@ -78,6 +79,22 @@ class Intake(Strict):
     work_location_scope: Literal["near_home", "current_country", "anywhere"] = "anywhere"
     work_types: list[Text] = Field(default_factory=list, max_length=7)
     consent: bool = False
+
+    @field_validator("availability")
+    @classmethod
+    def valid_availability(cls, value):
+        if value not in {"Available now", "Just exploring for now"}:
+            if not value.startswith("20"):
+                raise ValueError("Choose availability now, a future date, or just exploring.")
+            apply_basic({}, "availability", value)
+        return value
+
+    @field_validator("work_types")
+    @classmethod
+    def valid_work_types(cls, value):
+        if value:
+            apply_basic({}, "contract_preferences", value)
+        return value
 
     @field_validator("date_of_birth")
     @classmethod
@@ -108,7 +125,7 @@ def profile_and_facts(data):
         evidence=f"Performer confirmed training: {row.institution}; {row.programme}; stage {row.stage}; {row.start} to {row.end}; styles {', '.join(row.styles)}"
         document["training"].append({"institution":row.institution or "Independent classes", "programme":row.programme or "Classes / short courses", "qualification":"unknown", "start_date":row.start or "unknown", "end_date":row.end or "unknown", "status":row.stage,"evidence":evidence})
         for style in dict.fromkeys(row.styles):
-            events.append({"id":f"training-{i}-{style}","kind":row.kind,"institution":row.institution or "unknown","programme":row.programme or "unknown","style":style,"training_stage":row.stage,"start_date":row.start or "unknown","end_date":row.end or "unknown","evidence":[evidence],"confirmed_fields":["kind","institution","programme","style","training_stage","start_date","end_date"]})
+            events.append({"id":f"training-{i}-{style}","kind":row.kind,"institution":row.institution or "unknown","programme":row.programme or "unknown","style":style,"training_stage":row.stage,"specialisation":"declared" if style in data.strongest_styles else "unknown","start_date":row.start or "unknown","end_date":row.end or "unknown","evidence":[evidence],"confirmed_fields":["kind","institution","programme","style","training_stage","start_date","end_date"]})
     for i,row in enumerate(data.credits):
         evidence=f"Performer confirmed {row.kind} credit: {row.organisation}; {row.production}; {row.role}; {row.start} to {row.end}; responsibility {row.responsibility}; styles {', '.join(row.styles)}"
         field="student_performances" if row.kind=="student" else "professional_experience" if row.kind=="professional" else "teaching_experience"
@@ -146,6 +163,8 @@ def register(app, CurrentUser, Storage):
             storage.connection.rollback();raise
     @app.post("/me/artist-dna/questionnaire/submit",status_code=202)
     def submit(payload:Intake,user:CurrentUser,storage:Storage):
+        if set(payload.strongest_styles)-set(payload.styles):
+            raise HTTPException(422,"Choose your strongest styles from your selected disciplines.")
         if not payload.consent or not payload.name.strip() or not payload.styles:
             raise HTTPException(422,"Add your name, at least one discipline, and agree to the Privacy Policy.")
         if any(not row.styles or (row.kind=="vocational" and (not row.institution.strip() or not row.programme.strip())) for row in payload.training):
