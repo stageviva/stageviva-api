@@ -469,6 +469,10 @@ def validate_ratings(name, styles, raw, fetched):
             "acrobatics": r"acrobat|tumbling|gymnast|aerial|cirque|circus",
         }
         style_supported = style not in discipline_terms or any(re.search(discipline_terms[style], s["quote"], re.I) for s in sources)
+        from institution_curriculum import planned_only
+        if planned_only(style, sources):
+            style_supported = False
+            reason = "Sources describe planned provision, not established training in this discipline. " + reason
         depth = row.get("training_depth", "unknown") if context_confirmed and style_supported else "unknown"
         if not style_supported:
             company_score = None

@@ -188,6 +188,9 @@ def training_range(event, style, institution):
         return STAGES[event["training_stage"]]
     meta = (institution or {}).get("style_metadata", {}).get(style, {})
     tier = (institution or {}).get("tiers", {}).get(style, "Unreviewed")
+    from institution_curriculum import planned_only
+    if not meta.get("locked") and planned_only(style, meta.get("sources", [])):
+        return None
     ballet = (institution or {}).get("style_metadata", {}).get("classical_ballet", {})
     if style == "jazz" and event.get("training_stage") == "graduated" and ballet.get("context_confirmed") and ballet.get("training_depth") == "specialist" and "classical_ballet" in ballet.get("primary_styles", []):
         if not meta.get("context_confirmed") or meta.get("training_depth") in {None, "unknown", "none"}:
