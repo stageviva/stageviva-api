@@ -137,6 +137,7 @@ class ResearchAccessTest(unittest.TestCase):
         self.prepare()
         response = self.client.put(f"/admin/research-access/{self.user_id}", headers=self.headers, json={"enabled": True})
         self.assertEqual(response.status_code, 422)
+        self.assertIn("synthetic-cv@example.com is configured as a StageViva founder", response.json()["detail"])
         self.assertEqual(self.client.get("/research/opportunities").status_code, 401)
 
 

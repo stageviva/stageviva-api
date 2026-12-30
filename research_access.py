@@ -79,8 +79,10 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
         target = storage.get_user(user_id)
         if not target:
             raise HTTPException(404, "Create the independent StageViva account before granting access.")
-        if is_owner_email(target["email"]) or target.get("membership_tier") == "admin":
-            raise HTTPException(422, "Choose an independent account without administrator privileges.")
+        if is_owner_email(target["email"]):
+            raise HTTPException(422, f"{target['email']} is configured as a StageViva founder account. Choose an independent account.")
+        if target.get("membership_tier") == "admin":
+            raise HTTPException(422, f"{target['email']} has Admin membership. Choose an independent account with Free membership.")
         key = f"research-access:{user_id}"
         previous = storage.connection.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
         saved = json.loads(previous[0]) if previous else {}
