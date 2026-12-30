@@ -5,7 +5,6 @@ import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -37,6 +36,7 @@ class DraftStyle(BaseModel):
 
 class DraftCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    discovery_run_id: str | None = Field(default=None, pattern=r"^run_[a-f0-9]{32}$")
     title: str = Field(min_length=3, max_length=300)
     organisation: str = Field(default="", max_length=240)
     role: Text = ""
@@ -104,6 +104,16 @@ class DraftCreate(BaseModel):
         return self
 
 
+class DraftUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(min_length=1,max_length=64)
+    input: DraftCreate
+
+
+def draft_revision(entry):
+    return hashlib.sha256(json.dumps([entry["input"],entry.get("files",[]),entry.get("edit_count",0)],sort_keys=True).encode()).hexdigest()
+
+
 def document(payload):
     body = payload.model_dump(mode="json")
     field = lambda value: {"value": value or "unknown", "evidence": [], "confidence": "unknown"}
@@ -141,8 +151,9 @@ def register(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub, import
             raise HTTPException(404, "Draft not found.")
         return json.loads(row[0])
 
-    def present(entry, owner=False, detail=True):
-        response = {key: value for key, value in entry.items() if key not in {"actor", "files", "opportunity", "input"}}
+    def present(entry, owner=False, detail=True, viewer=None):
+        response = {key: value for key, value in entry.items() if key not in {"actor", "files", "opportunity", "input", "original_input", "draft_audit"}}
+        response.update(revision=draft_revision(entry),can_edit=bool(not owner and viewer and viewer==entry["actor"]))
         if detail:
             path = f"/admin/research-drafts/{entry['id']}" if owner else f"/research/drafts/{entry['id']}"
             response.update(input=entry["input"], opportunity=entry["opportunity"],
@@ -185,9 +196,11 @@ def register(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub, import
             storage.connection.execute("BEGIN IMMEDIATE")
             previous = storage.connection.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
             if previous:
-                return response({"draft": present(json.loads(previous[0])), "duplicate": True})
-            call_urls = {url.rstrip("/") for url in draft.source_urls if urlsplit(url).path.strip("/")}
-            duplicates = [item["title"] for item in storage.list_all_opportunities() if not item["opportunity"].get("stageviva_admin", {}).get("deleted") and (item["title"].strip().casefold() == draft.title.strip().casefold() or item.get("listing_url", "").rstrip("/") in call_urls)][:10]
+                return response({"draft": present(json.loads(previous[0]),viewer=user["id"]), "duplicate": True})
+            from research_discovery import claim_draft, duplicate_matches
+            run = claim_draft(storage, draft.discovery_run_id, user["id"]) if draft.discovery_run_id else None
+            duplicate_checks = duplicate_matches(storage, draft.title, draft.source_urls)
+            duplicates = list(dict.fromkeys(match["title"] for match in duplicate_checks))[:10]
             doc = document(draft)
             checks = essentials(doc)
             if images:
@@ -212,10 +225,11 @@ def register(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub, import
             entry = {"id": identifier, "title": draft.title.strip(), "actor": user["id"], "created_at": datetime.now(timezone.utc).isoformat(),
                      "status": "draft", "visible": False, "published": False, "catalogue_opportunity_id": None,
                      "input": body, "opportunity": doc, "files": files, "essentials": checks,
+                     "discovery_run_id": draft.discovery_run_id, "discovery_source_id": run["source_id"] if run else None, "duplicate_matches": duplicate_checks,
                      "missing_essentials": [item["label"] for item in checks if not item["complete"]], "possible_duplicate_titles": duplicates,
                      "message": "Draft saved separately. Nothing published; no AI analysis, matching or institution research was started."}
             storage.connection.execute("INSERT INTO app_settings(key,value) VALUES(?,?)", (key, json.dumps(entry, ensure_ascii=False)))
-            result = response({"draft": present(entry), "duplicate": False}, 201)
+            result = response({"draft": present(entry,viewer=user["id"]), "duplicate": False}, 201)
             storage.connection.commit()
             return result
         except Exception:
@@ -229,20 +243,54 @@ def register(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub, import
             for image in screenshots:
                 await image.close()
 
-    def listing(storage):
-        return [json.loads(row[0]) for row in storage.connection.execute("SELECT value FROM app_settings WHERE key LIKE 'research-draft:%' ORDER BY json_extract(value,'$.created_at') DESC LIMIT 250")]
+    def listing(storage, discovery_run_id=None):
+        if discovery_run_id is not None:
+            from research_discovery import load_run
+            load_run(storage, discovery_run_id)
+        return [json.loads(row[0]) for row in storage.connection.execute("SELECT value FROM app_settings WHERE key LIKE 'research-draft:%' AND (? IS NULL OR json_extract(value,'$.discovery_run_id')=?) ORDER BY json_extract(value,'$.created_at') DESC LIMIT 250",(discovery_run_id,discovery_run_id))]
 
     @app.get("/research/drafts")
-    def reader_list(user: Reader, storage: Storage):
-        return response({"items": [present(entry, detail=False) for entry in listing(storage)]})
+    def reader_list(user: Reader, storage: Storage, discovery_run_id: str | None = None):
+        return response({"items": [present(entry, detail=False, viewer=user["id"] if access(storage,user["id"])["can_create_drafts"] else None) for entry in listing(storage, discovery_run_id)]})
 
     @app.get("/research/drafts/{identifier}")
     def reader_detail(identifier: str, user: Reader, storage: Storage):
-        return response(present(load(storage, identifier)))
+        return response(present(load(storage, identifier),viewer=user["id"] if access(storage,user["id"])["can_create_drafts"] else None))
+
+    @app.patch("/research/drafts/{identifier}")
+    def update(identifier: str, payload: DraftUpdate, user: Drafter, storage: Storage):
+        storage.connection.execute("BEGIN IMMEDIATE")
+        try:
+            entry = load(storage, identifier)
+            if entry["actor"] != user["id"]:
+                raise HTTPException(403,"Only the researcher who created this draft can edit it.")
+            if entry["status"] != "draft" or entry.get("published") or entry.get("catalogue_opportunity_id"):
+                raise HTTPException(409,"Only isolated unpublished drafts can be edited here.")
+            if payload.revision != draft_revision(entry):
+                raise HTTPException(409,"This draft changed. Reload it before saving your corrections.")
+            draft = payload.input
+            if draft.discovery_run_id != entry.get("discovery_run_id"):
+                raise HTTPException(422,"Keep this draft linked to its original source review.")
+            if not (draft.source_text.strip() or draft.source_urls or entry.get("files")):
+                raise HTTPException(422,"Keep original source text, a public source link or the saved screenshots.")
+            from research_discovery import duplicate_matches
+            matches = duplicate_matches(storage,draft.title,draft.source_urls,exclude_draft=identifier)
+            entry.setdefault("original_input",entry["input"])
+            entry["draft_audit"] = [*entry.get("draft_audit",[]),{"actor":user["id"],"at":datetime.now(timezone.utc).isoformat(),"previous_revision":payload.revision,"changed_fields":[key for key,value in draft.model_dump(mode="json").items() if value!=entry["input"].get(key)]}][-30:]
+            doc=document(draft);checks=essentials(doc)
+            entry.update(input=draft.model_dump(mode="json"),opportunity=doc,title=draft.title.strip(),essentials=checks,
+                         missing_essentials=[item["label"] for item in checks if not item["complete"]],
+                         duplicate_matches=matches,possible_duplicate_titles=list(dict.fromkeys(match["title"] for match in matches))[:10],
+                         edit_count=entry.get("edit_count",0)+1,updated_at=datetime.now(timezone.utc).isoformat())
+            storage.connection.execute("UPDATE app_settings SET value=? WHERE key=?",(json.dumps(entry,ensure_ascii=False),"research-draft:"+identifier))
+            storage.connection.commit()
+            return response({"draft":present(entry,viewer=user["id"]),"duplicate":False})
+        except Exception:
+            storage.connection.rollback();raise
 
     @app.get("/admin/research-drafts")
-    def owner_list(owner: OwnerUser, storage: Storage):
-        return response({"items": [present(entry, True, False) for entry in listing(storage)]})
+    def owner_list(owner: OwnerUser, storage: Storage, discovery_run_id: str | None = None):
+        return response({"items": [present(entry, True, False) for entry in listing(storage, discovery_run_id)]})
 
     @app.get("/admin/research-drafts/{identifier}")
     def owner_detail(identifier: str, owner: OwnerUser, storage: Storage):

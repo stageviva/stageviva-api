@@ -157,3 +157,6 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
     register_proposals(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub)
     from research_drafts import register as register_drafts
     register_drafts(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub, imports_dir)
+
+    from research_discovery import register as register_discovery
+    register_discovery(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub)

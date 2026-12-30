@@ -74,7 +74,7 @@ class ResearchDraftTest(unittest.TestCase):
             self.assertEqual(self.post(body).status_code, 422, field)
         saved = self.post().json()["draft"]
         self.assertEqual(self.client.patch(f"/admin/opportunities/{saved['id']}/workspace", headers=self.headers, json={"revision": "x", "completion": "complete", "publish": True}).status_code, 404)
-        for method in ("patch", "put", "delete"):
+        for method in ("put", "delete"):
             self.assertEqual(getattr(self.client, method)(f"/research/drafts/{saved['id']}", headers=self.reader_headers).status_code, 405)
         self.assertEqual(self.client.get("/admin/performers", headers=self.reader_headers).status_code, 403)
 
