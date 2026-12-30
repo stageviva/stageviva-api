@@ -59,6 +59,31 @@ def valid_application_email(address: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", address))
 
 
+def normalize_ocr_emails(text: str) -> str:
+    """Repair spacing at email delimiters only; never guess missing characters."""
+    text = unicodedata.normalize("NFKC", text)
+    # Formatting-only invisible characters can split a faithfully read address.
+    text = re.sub(r"[\u200b\u200c\u200d\ufeff\u00ad]", "", text)
+    pattern = r"(?<![A-Za-z0-9._+%-])[A-Za-z0-9._+%-]+\s*@\s*[A-Za-z0-9-]+(?:\s*\.\s*[A-Za-z0-9-]+)*\s*\.\s*[A-Za-z]{2,63}(?![A-Za-z0-9-])"
+    def compact(match):
+        raw = match.group()
+        if re.search(r"\n[ \t]*\r?\n", raw):
+            return raw  # Never manufacture an address across paragraphs.
+        for boundary in re.finditer(r"\.\s+(?=[A-Z][a-z]{2,}\b)", raw):
+            prefix = re.sub(r"\s+", "", raw[:boundary.start()])
+            if valid_application_email(prefix):
+                return prefix + raw[boundary.start():]
+        return re.sub(r"\s+", "", raw)
+    return re.sub(pattern, compact, text)
+
+
+def email_in_source(address: str, text: str) -> bool:
+    if not valid_application_email(address):
+        return False
+    found = re.findall(r"(?<![A-Za-z0-9._+%-])[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}(?![A-Za-z0-9_-]|\.[A-Za-z0-9-])", normalize_ocr_emails(text))
+    return address.casefold() in {item.casefold() for item in found}
+
+
 def unwrap_source_urls(text: str) -> str:
     """Join a URL wrapped at a delimiter, preserving a genuine path hyphen."""
     return re.sub(r"((?:https?://|www\.)[^\s<>\"']*[-/?=&])\r?\n[ \t]*([A-Za-z0-9][A-Za-z0-9._~%/?=&+#-]*)[ \t]*(?=\r?$|\n)", r"\1\2", text, flags=re.M)
@@ -81,7 +106,7 @@ def supported_excerpt(excerpt: str, source_text: str) -> bool:
     # Typography and OCR line wrapping can differ without changing the words.
     # Retain punctuation (including negation/numbers); never fuzzy-match claims.
     punctuation = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-"})
-    normalize = lambda value: " ".join(unwrap_source_urls(unicodedata.normalize("NFKC", value).replace("\u00ad", "").translate(punctuation)).casefold().split())
+    normalize = lambda value: " ".join(unwrap_source_urls(normalize_ocr_emails(value).translate(punctuation)).casefold().split())
     quote = normalize(excerpt)
     return len(quote) >= 4 and quote in normalize(source_text)
 

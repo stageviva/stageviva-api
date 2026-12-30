@@ -117,6 +117,8 @@ def _resolved_application(result: dict, *, recovered: bool = False) -> dict:
 
 
 def _application_emails(text):
+    from opportunity_quality import normalize_ocr_emails
+    text = normalize_ocr_emails(text)
     matches = []
     for match in re.finditer(r"[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", text):
         prefix = text[max(0, match.start() - 160):match.start()]

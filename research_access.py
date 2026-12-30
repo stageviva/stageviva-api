@@ -1,4 +1,4 @@
-"""Explicit, revocable browser access for opportunity researchers. No write scope."""
+"""Revocable research access with a separate, optional proposal-only scope."""
 
 import json
 from datetime import datetime, timezone
@@ -24,7 +24,9 @@ def access(storage, user_id):
     except (ValueError, TypeError):
         saved = {}
     enabled = saved.get("enabled") is True
-    return {"role": ROLE if enabled else None, "read_only": True, "scopes": SCOPES if enabled else [], "enabled": enabled}
+    propose = enabled and saved.get("submit_proposals") is True
+    return {"role": ROLE if enabled else None, "read_only": not propose,
+            "can_submit_proposals": propose, "scopes": [*SCOPES, *(["research:propose"] if propose else [])] if enabled else [], "enabled": enabled}
 
 
 def scrub(data):
@@ -38,6 +40,7 @@ def scrub(data):
 class ResearchAccessChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
+    submit_proposals: bool = False
 
 
 def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
@@ -86,8 +89,8 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
         key = f"research-access:{user_id}"
         previous = storage.connection.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
         saved = json.loads(previous[0]) if previous else {}
-        entry = {"actor": owner["id"], "enabled": payload.enabled, "at": datetime.now(timezone.utc).isoformat()}
-        saved = {"enabled": payload.enabled, "audit": [*saved.get("audit", []), entry][-50:]}
+        entry = {"actor": owner["id"], "enabled": payload.enabled, "submit_proposals": payload.enabled and payload.submit_proposals, "at": datetime.now(timezone.utc).isoformat()}
+        saved = {"enabled": payload.enabled, "submit_proposals": entry["submit_proposals"], "audit": [*saved.get("audit", []), entry][-50:]}
         storage.connection.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(saved)))
         storage.connection.commit()
         return result(access(storage, user_id))
@@ -138,8 +141,12 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
 
     @app.get("/research/institutions")
     def institutions(user: Reader, storage: Storage):
-        return result({"items": storage.list_scoring_institutions(), "read_only": True})
+        from research_proposals import revision
+        return result({"items": [{**item, "revision": revision(item)} for item in storage.list_scoring_institutions()], "read_only": True})
 
     @app.get("/research/queue")
     def queue(user: Reader, storage: Storage):
         return result({"items": [{key: value for key, value in job.items() if key in {"name", "style", "status", "attempts", "not_before"}} for job in storage.institution_research_jobs()], "read_only": True})
+
+    from research_proposals import register as register_proposals
+    register_proposals(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub)

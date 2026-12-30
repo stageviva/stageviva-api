@@ -20,7 +20,7 @@ from ai_safety import reserve_ai_request
 from opportunity_schema import OPPORTUNITY_SCHEMA
 from evidence_scoring import EXTRACTION_INSTRUCTIONS, FACTS_FIELD, grounded_facts
 from opportunity_quality import (REVIEW, VALID, PATHWAY_LABELS, apply_source_evidence,
-                                 safe_application_url, safe_official_website, supported_excerpt, valid_application_email, validate_shape)
+                                 safe_application_url, safe_official_website, supported_excerpt, valid_application_email, validate_shape, email_in_source)
 from opportunity_source_facts import complete_source_facts
 from opportunity_evidence import numbered_sources, resolve_citations
 from opportunity_publication import prepare_publication
@@ -1107,7 +1107,7 @@ advertised job's facts. Never invent missing details to make a listing complete.
         application_evidence = [quote for quote in classification["application_evidence"] if supported_excerpt(quote, source_text)]
         source_urls = {source["url"] for source in sources if source["type"] != "caption"}
         if kind == "email":
-            supported_target = valid_application_email(target) and any(target.casefold() in quote.casefold() for quote in application_evidence)
+            supported_target = valid_application_email(target) and any(email_in_source(target, quote) for quote in application_evidence)
         else:
             supported_target = (kind in PATHWAY_LABELS and target in source_urls and (safe_official_website(target) if kind == "official_website" else safe_application_url(target))
                                 and (kind == "relevant_listing" or not _is_directory_url(target)))

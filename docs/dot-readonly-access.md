@@ -1,6 +1,6 @@
 # Dot browser access — phase one
 
-Status: implementation prepared; account provisioning and the live joint test are still required. This is not a connected scheduler or a publishing integration.
+Status: reader deployed and verified by Dot's first opportunity/company research trial. Optional proposal submissions are implemented separately and remain disabled unless the founder enables them. This is not a connected scheduler or a publishing integration.
 
 ## Owner setup
 
@@ -24,7 +24,15 @@ Includes active catalogue records in all four workflow buckets, revision, blocke
 
 Research dependencies enforce SQLite query-only mode. Assessment reads disable the legacy repair/queue side effects. These routes never run AI, modify opportunity data, add investigations, submit proposals, publish, schedule, or access artist CVs/members/payment records. Authentication itself retains the existing StageViva login/session behavior.
 
-Initial limitation: the catalogue starts with saved opportunity records. Failed or pending imports which never produced an opportunity are not exposed in this first read-only workspace. Proposal storage and write scopes have deliberately not been enabled; findings are returned in Dot's conversation during the first trial.
+Initial limitation: the catalogue starts with saved opportunity records. Failed or pending imports which never produced an opportunity are not exposed in this first read-only workspace. During the first read-only trial findings were returned in Dot's conversation; the optional proposal workflow below is a separate permission.
+
+## Optional proposal trial (separate permission)
+
+The founder can enable **saving research proposals** in Members → the independent Dot account → Dot research access. The existing read-only grant does not gain this permission automatically. Disabling proposal submissions preserves read access; revoking research access removes both scopes.
+
+Once enabled, Dot can open an opportunity or school/company report and choose **Prepare research proposal**. Corrections/ranges, exact source URLs/excerpts, confidence and unresolved items are saved through `POST /research/proposals`, bound to the exact source revision. Stale input is rejected with 409; duplicate submission is idempotent. Public source URL validation, bounded field lengths and separate server-side `research:propose` checks apply.
+
+Proposals persist in StageViva, appear under the reader's **Proposals** tab and the owner's Opportunities → Schools & companies → **Research proposals**. They are explicitly pending, not independently verified, and not applied. The stored actor/time audit is server-side; reader responses omit actor IDs. The proposal operation never updates an opportunity, a school/company rating, the research queue, Artist DNA or matching, and never invokes AI. There is intentionally no automatic apply/publish action in this first proposal trial. Reusing an approved proposal as scoring knowledge is a later, separate step.
 
 ## Joint test
 
