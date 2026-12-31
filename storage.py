@@ -1802,7 +1802,7 @@ class StageVivaStorage:
             for row in rows
         ]
 
-    def bin_opportunity(self, opportunity_id: str, *, restore: bool = False) -> bool:
+    def bin_opportunity(self, opportunity_id: str, *, restore: bool = False, expected_revision: str | None = None, research_audit: dict | None = None) -> bool:
         # One atomic transaction: workers cannot resurrect a tombstoned listing.
         self.connection.execute("BEGIN IMMEDIATE")
         try:
@@ -1811,6 +1811,15 @@ class StageVivaStorage:
                 self.connection.rollback()
                 return False
             document = json.loads(row[0])
+            if expected_revision and hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest() != expected_revision:
+                raise ValueError("Opportunity changed. Reload before removing it.")
+            if research_audit:
+                if research_audit.get("reason") == "duplicate":
+                    kept = self.connection.execute("SELECT opportunity_json FROM opportunities WHERE id=?", (research_audit.get("duplicate_of"),)).fetchone()
+                    if not kept or json.loads(kept[0]).get("stageviva_admin", {}).get("deleted"):
+                        raise ValueError("The opportunity to keep was removed. Reload first.")
+                admin = document.setdefault("stageviva_admin", {})
+                admin["research_removal_audit"] = [*admin.get("research_removal_audit", []), research_audit][-50:]
             document.setdefault("stageviva_admin", {})["deleted"] = not restore
             self.connection.execute("UPDATE opportunities SET visible=0,hidden_reason=?,opportunity_json=?,updated_at=? WHERE id=?",
                 ("manual" if restore else "deleted", json.dumps(document, ensure_ascii=False), _utc_now(), opportunity_id))
