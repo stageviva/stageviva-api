@@ -112,6 +112,10 @@ def bind_reference(facts):
     return prepared, list(reports.values())
 
 
+def curriculum_only_quote(quote):
+    return bool(re.search(r"\b(?:curriculum|syllabus|programme|program|course|school)\b.{0,70}\b(?:includes?|covers?|offers?|teaches?|taught)\b|\bstudents (?:study|train|learn)\b", quote, re.I)) and not re.search(r"\b(?:I|my)\b", quote, re.I)
+
+
 def audit_pilot_inputs(facts):
     """Conservative pilot checks of explicit source/field contradictions.
 
@@ -122,6 +126,10 @@ def audit_pilot_inputs(facts):
     prepared = copy.deepcopy(facts)
     issues = []
     for event in prepared.get("events", []):
+        jazz_quotes = [q for q in event.get("evidence", []) if re.search(r"\bjazz\b", q, re.I)]
+        if key(event.get("style")) == "jazz" and jazz_quotes and all(curriculum_only_quote(q) for q in jazz_quotes):
+            event["style"] = "unknown"
+            issues.append({"event_id": event.get("id"), "field": "style", "reason": "curriculum_is_not_individual_evidence", "action": "use_shared_curriculum_only"})
         if not matches_reference(event):
             continue
         text = " ".join(event.get("evidence", []))
@@ -139,9 +147,7 @@ def audit_pilot_inputs(facts):
     abilities = []
     for ability in prepared.get("abilities", []):
         quotes = [q for q in ability.get("evidence", []) if isinstance(q, str) and q.strip()]
-        def curriculum_only(quote):
-            return bool(re.search(r"\b(?:curriculum|syllabus|programme|program|course|school)\b.{0,70}\b(?:includes?|covers?|offers?|teaches?|taught)\b|\bstudents (?:study|train|learn)\b", quote, re.I)) and not re.search(r"\b(?:I|my)\b", quote, re.I)
-        personal = [q for q in quotes if not curriculum_only(q)]
+        personal = [q for q in quotes if not curriculum_only_quote(q)]
         if quotes and not personal:
             issues.append({"ability": ability.get("name"), "reason": "curriculum_is_not_individual_evidence", "action": "use_shared_curriculum_only"})
         else:

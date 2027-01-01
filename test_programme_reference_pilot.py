@@ -69,6 +69,13 @@ class ProgrammeReferencePilotTest(unittest.TestCase):
         result = evaluate(fs, date(2027, 1, 1))
         jazz = next(r for r in result["assessment"]["styles"] if r["style"] == "jazz")
         self.assertEqual(jazz["score"], 50)
+        # A curricular quote misfiled as the credit's direct style must not
+        # bypass the same rule through events instead of abilities.
+        event = fictional_training(style="jazz")
+        event["evidence"].append(school_quote)
+        result = evaluate(fictional_facts([event]), date(2027, 1, 1))
+        jazz = next(r for r in result["assessment"]["styles"] if r["style"] == "jazz")
+        self.assertEqual(jazz["score"], 44)
 
     def test_pilot_rounding_policy_documents_existing_ties_to_even(self):
         from career_dna import bounded_score
