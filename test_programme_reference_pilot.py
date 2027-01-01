@@ -4,7 +4,7 @@ import unittest
 from datetime import date
 
 from career_dna import assess_artist, research_reference
-from programme_reference_pilot import (REFERENCE_ID, bind_reference, evaluate, fictional_facts,
+from programme_reference_pilot import (REFERENCE_ID, SOURCES, audit_pilot_inputs, bind_reference, evaluate, fictional_facts,
                                       fictional_training, matches_reference, pilot_report)
 
 
@@ -12,13 +12,70 @@ class ProgrammeReferencePilotTest(unittest.TestCase):
     def test_all_preset_cases_pass_using_actual_career_arithmetic(self):
         report = pilot_report()
         self.assertTrue(report["passed"], [(c["id"], c["checks"]) for c in report["cases"]])
-        self.assertEqual(len(report["cases"]), 6)
+        self.assertEqual(len(report["cases"]), 9)
         self.assertFalse(report["production_enabled"])
         graduate = report["cases"][0]
         self.assertEqual({r["style"]: r["score"] for r in graduate["scores"]}, {"classical_ballet": 63, "contemporary": 58, "jazz": 44})
         extra_jazz = next(c for c in report["cases"] if c["id"] == "individual-jazz")
         self.assertEqual(next(r["score"] for r in extra_jazz["scores"] if r["style"] == "jazz"), 50)
         self.assertEqual(report, pilot_report())
+
+    def test_each_normal_fixture_has_stage_and_event_specific_source_evidence(self):
+        report = pilot_report()
+        for case in report["cases"]:
+            if not case["id"].startswith("conflict-"):
+                self.assertFalse(any(i["reason"] == "source_stage_conflict" for i in case["input_checks"]), case["id"])
+        excluded = next(c for c in report["cases"] if c["id"] == "non-equivalent")
+        quotes = [" ".join(e["evidence"]) for e in excluded["input"]["events"]]
+        self.assertEqual(len(set(quotes)), 3)
+        self.assertTrue(all("Fictional graduate completed Trinity" not in q for q in quotes))
+        alias = next(c for c in report["cases"] if c["id"] == "aliases")
+        trace = alias["facts"]["events"][0]["reference_trace"]
+        self.assertNotEqual(trace[0]["evidence"], trace[1]["evidence"])
+        self.assertNotEqual(trace[0]["evidence_sources"], trace[1]["evidence_sources"])
+
+    def test_source_provenance_keeps_indexed_offer_distinct_from_inspection(self):
+        self.assertEqual(len(SOURCES), 3)
+        indexed = next(s for s in SOURCES if "level-6-performers-course" in s["url"])
+        self.assertEqual(indexed["retrieval"], "indexed_only_in_dot_report")
+        for row in pilot_report()["reference"]["style_metadata"].values():
+            self.assertEqual(row["sources"], SOURCES)
+            self.assertEqual(row["confidence"], "limited")
+
+    def test_explicit_source_stage_conflict_never_silently_selects_graduate(self):
+        for stage, quote in (
+            ("graduated", "Currently studying the first year of the diploma; not graduated."),
+            ("advanced", "Graduated from Trinity Level 6 Diploma in July 2024."),
+            ("graduated", "Graduated in 2024. Currently enrolled in the same diploma."),
+        ):
+            with self.subTest(stage=stage):
+                original = fictional_facts([fictional_training(training_stage=stage, evidence=[quote])])
+                before = copy.deepcopy(original)
+                result = evaluate(original, date(2027, 1, 1))
+                self.assertEqual(original, before)
+                self.assertEqual(result["facts"]["events"][0]["training_stage"], "unknown")
+                self.assertTrue(all(r["score"] is None for r in result["assessment"]["styles"]))
+                self.assertTrue(any(q["id"].startswith("training_stage:") for q in result["assessment"]["questions"]))
+
+    def test_curriculum_repetition_cannot_become_individual_jazz(self):
+        school_quote = "The school's curriculum includes Jazz and contemporary."
+        for evidence in ([school_quote], [school_quote, school_quote], [school_quote, "Students study Jazz."]):
+            fs = fictional_facts([fictional_training()], [{"name": "jazz", "present": True, "evidence": evidence}])
+            result = evaluate(fs, date(2027, 1, 1))
+            jazz = next(r for r in result["assessment"]["styles"] if r["style"] == "jazz")
+            self.assertEqual(jazz["score"], 44)
+            self.assertEqual(jazz["breakdown"]["evidence_bases"][0]["range"], [40, 55])
+        fs["abilities"][0]["evidence"].append("I performed a Jazz solo in my final showcase.")
+        result = evaluate(fs, date(2027, 1, 1))
+        jazz = next(r for r in result["assessment"]["styles"] if r["style"] == "jazz")
+        self.assertEqual(jazz["score"], 50)
+
+    def test_pilot_rounding_policy_documents_existing_ties_to_even(self):
+        from career_dna import bounded_score
+        self.assertEqual(bounded_score(44.5), 44)
+        self.assertEqual(bounded_score(45.5), 46)
+        self.assertEqual(bounded_score(44.50001), 45)
+        self.assertIn("ties to even", pilot_report()["rounding_policy"])
 
     def test_bind_is_non_mutating_and_preserves_duplicate_source_evidence(self):
         first = fictional_training()
