@@ -47,6 +47,47 @@ def condition(category="capability", name="partnering", **changes):
 
 
 class CareerRubricTest(unittest.TestCase):
+    def test_common_curriculum_without_major_minor_produces_usable_bases(self):
+        e = event(style="unknown")
+        inst = school(e, {"classical_ballet": "specialist", "contemporary": "substantial", "jazz": "complementary"})
+        for meta in inst["style_metadata"].values():
+            meta["primary_styles"] = ["classical_ballet"]
+        result = assess_artist(facts([e]), [inst], TODAY)
+        rows = {r["style"]: r for r in result["styles"]}
+        for style in ("classical_ballet", "contemporary", "jazz"):
+            self.assertIsNotNone(rows[style]["score"])
+            detail = rows[style]["breakdown"]["evidence_bases"][0]
+            self.assertEqual(detail["specialisation_basis"], "common_programme_curriculum")
+            self.assertEqual(detail["formal_major_minor"], "not_required")
+        self.assertFalse(any("major" in str(q).lower() or "minor" in str(q).lower() for q in result["questions"]))
+
+    def test_explicit_jazz_uses_ballet_programme_even_with_missing_jazz_report(self):
+        e = event()
+        fs = facts([e])
+        fs["abilities"] = [{"name": "jazz", "present": True, "evidence": ["Jazz"]}]
+        result = assess_artist(fs, [school(e)], TODAY)
+        jazz = next(r for r in result["styles"] if r["style"] == "jazz")
+        self.assertTrue(50 <= jazz["score"] <= 70)
+        self.assertEqual(jazz["confidence"], "limited")
+        detail = jazz["breakdown"]["evidence_bases"][0]
+        self.assertEqual(detail["range"], [50, 70])
+        self.assertEqual(detail["specialisation_basis"], "cv_evidence")
+
+    def test_personal_ballet_focus_is_not_inherited_by_other_curriculum_subjects(self):
+        e = event(specialisation="declared")
+        inst = school(e, {"classical_ballet": "specialist", "contemporary": "substantial"})
+        focused = {r["style"]: r for r in assess_artist(facts([e]), [inst], TODAY)["styles"]}
+        neutral = {r["style"]: r for r in assess_artist(facts([{**e, "specialisation": "unknown"}]), [inst], TODAY)["styles"]}
+        self.assertGreater(focused["classical_ballet"]["score"], neutral["classical_ballet"]["score"])
+        self.assertEqual(focused["contemporary"]["score"], neutral["contemporary"]["score"])
+        self.assertEqual(focused["contemporary"]["breakdown"]["evidence_bases"][0]["specialisation_basis"], "common_programme_curriculum")
+
+    def test_emphasis_without_supported_training_does_not_create_a_base(self):
+        fs = facts([])
+        fs["abilities"] = [{"name": "jazz", "present": True, "evidence": ["Jazz *"]}]
+        jazz = next(r for r in assess_artist(fs, [], TODAY)["styles"] if r["style"] == "jazz")
+        self.assertIsNone(jazz["score"])
+
     def test_company_research_is_reused_between_roles_and_productions(self):
         first = event(kind="professional", institution="Fictional Ballet", production="First Ballet")
         second = {**first, "production": "Second Ballet", "role_responsibility": "principal"}

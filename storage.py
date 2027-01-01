@@ -2117,6 +2117,7 @@ class StageVivaStorage:
         self.connection.commit()
 
     def get_evidence_assessment(self, kind: str, entity_id: str, document: dict, *, repair: bool = True) -> dict:
+        from career_dna import CALCULATION_POLICY
         record = self.connection.execute("SELECT * FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
         signature = document_signature(document)
         outdated = bool(record and record["source_signature"] != signature)
@@ -2197,7 +2198,7 @@ class StageVivaStorage:
             result["research_state"] = "researching" if any(e["state"] == "researching" for e in waiting) else "needs_information" if waiting else "ready"
         return {**result, "mode": "shadow", "version": facts.get("engine_version", EVIDENCE_VERSION),
                 "as_of": date.today().isoformat(),
-                "calculation_signature": hashlib.sha256(json.dumps([signature, facts, institutions, SCORING_CONFIG, date.today().isoformat()], sort_keys=True).encode()).hexdigest(),
+                "calculation_signature": hashlib.sha256(json.dumps([signature, facts, institutions, SCORING_CONFIG, CALCULATION_POLICY, date.today().isoformat()], sort_keys=True).encode()).hexdigest(),
                 "status": "outdated" if outdated else "current", "facts_status": facts.get("provenance", "unknown"),
                 "source_signature": signature, "calculated_styles": calculated, "facts": facts,
                 "unreviewed_institutions": [dict(t) for t in {tuple(sorted(i.items())) for i in unresolved}],

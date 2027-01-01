@@ -15,6 +15,7 @@ from datetime import date
 from style_assessment import style_key
 
 VERSION = "career-dna-v1"
+CALCULATION_POLICY = "common-curriculum-v2"
 STYLES = ("classical_ballet", "contemporary", "jazz", "commercial", "urban_dance",
           "ballroom_latin", "tap", "acting", "singing", "acrobatics")
 ALIASES = {"ballet": "classical_ballet", "ballet_clasico": "classical_ballet",
@@ -229,6 +230,29 @@ def training_range(event, style, institution):
     return {"introductory": (10, 25), "complementary": (25, 40), "substantial": (40, 55)}.get(depth)
 
 
+def ballet_programme(institution):
+    """Programme context is not a declaration of the student's major/minor."""
+    meta = (institution or {}).get("style_metadata", {}).get("classical_ballet", {})
+    return bool((meta.get("context_confirmed") or meta.get("locked"))
+                and meta.get("training_depth") == "specialist"
+                and "classical_ballet" in meta.get("primary_styles", []))
+
+
+def specialisation_basis(events):
+    # Report personal focus separately from formal qualification/pathway. Neither
+    # a researched school's focus nor its name establishes an individual's major.
+    personal = [e for e in events if e.get("style_origin") == "cv"]
+    if any(e.get("specialisation") == "declared" for e in personal):
+        return "declared_cv_focus"
+    if any(e.get("specialisation") == "visual" for e in personal):
+        return "cv_emphasis"
+    if any(e.get("kind") in {"professional", "soloist", "principal"} for e in personal):
+        return "performing_evidence"
+    if personal:
+        return "cv_evidence"
+    return "common_programme_curriculum"
+
+
 def assess_artist(facts, institutions, today):
     from profile_fact_rules import cv_style_evidence, role_styles
     events = [copy.deepcopy(e) for e in facts.get("events", []) if e.get("evidence")]
@@ -249,7 +273,7 @@ def assess_artist(facts, institutions, today):
                 supported = False
                 for style in STYLES:
                     if style in STYLES and style != direct and training_range(event, style, institution):
-                        by_style[style].append({**event, "style": style, "style_origin": "researched_programme"})
+                        by_style[style].append({**event, "style": style, "style_origin": "researched_programme", "specialisation": "unknown"})
                         supported = True
                 if not supported and not direct:
                     pending.append({"name": ref, "style": "programme"})
@@ -274,7 +298,9 @@ def assess_artist(facts, institutions, today):
             if kind in {"vocational", "trainee", "short_course"} and not professional_trainee:
                 band = training_range(e, style, inst)
                 if band:
-                    mentioned_jazz = style == "jazz" and e.get("training_stage") == "graduated" and "classical_ballet" in meta.get("primary_styles", []) and any(a.get("style_origin") == "cv" for a in own)
+                    mentioned_jazz = (style == "jazz" and e.get("training_stage") == "graduated"
+                                      and ballet_programme(inst)
+                                      and any(a.get("style_origin") == "cv" for a in own))
                     if mentioned_jazz:
                         band = (50, 70)
                     position = achievement_position([a for a in own if a.get("kind") not in {"professional", "soloist", "principal"}])
@@ -282,8 +308,8 @@ def assess_artist(facts, institutions, today):
                         position = 0
                     base = band[0] + (band[1]-band[0])*position
                     candidates.append(base)
-                    details.append({"basis": "training", "institution": ref, "range": list(band), "base": round(base, 2), "origin": e.get("style_origin"), "research_method": meta.get("verification", {}).get("method", "direct_page")})
-                    limited |= band == (40, 40) or meta.get("confidence") in {"unknown", "limited"}
+                    details.append({"basis": "training", "institution": ref, "range": list(band), "base": round(base, 2), "origin": e.get("style_origin"), "specialisation_basis": specialisation_basis(own), "formal_major_minor": "not_required", "research_method": meta.get("verification", {}).get("method", "direct_page")})
+                    limited |= band == (40, 40) or not meta.get("context_confirmed") or meta.get("confidence") in {"unknown", "limited"}
                 elif ref:
                     pending.append({"name": ref, "style": style})
             elif kind in {"professional", "soloist", "principal", "trainee"} and e.get("performing") is True:
@@ -319,4 +345,5 @@ def assess_artist(facts, institutions, today):
                      "breakdown": {"evidence_bases": details, "year_bonus": round(years, 2), "role_bonus": responsibility, "duration": time}})
     duration = professional_duration(events, today)
     return {"styles": rows, "experience": {"score": None, **duration}, "questions": questions,
-            "research_pending": list({(p["name"], p["style"]): p for p in pending}.values()), "rubric_version": VERSION}
+            "research_pending": list({(p["name"], p["style"]): p for p in pending}.values()), "rubric_version": VERSION,
+            "calculation_policy": CALCULATION_POLICY}

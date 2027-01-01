@@ -139,6 +139,11 @@ supported, or an unknown-style programme for curriculum research.
 specialisation='declared' for an explicit strongest/main discipline, 'visual'
 only for clearly meaningful emphasis supported by the actual layout, otherwise
 none/unknown. A plain mention is not a main specialism.
+Formal major/minor is optional. Never invent a major from a school's reputation,
+programme name, available pathways or performance role. Missing major/minor must
+not reject or omit training: preserve the programme and stage for common-curriculum
+research. Explicit personal strongest styles and meaningful emphasis remain
+individual CV evidence, not confirmation of a formal academic major.
 Image/layout clues can resolve headings and emphasis, but evidence quotations
 must be exact contiguous fragments from the supplied source text/OCR. Multiple
 OCR readings describe one CV, not duplicate achievements or extra contracts.
