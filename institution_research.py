@@ -95,6 +95,12 @@ def research_pairs(facts):
         from career_dna import STYLES, discipline, research_reference
         pairs = []
         for event in facts.get("events", []):
+            from programme_references import reference_for
+            if reference_for(event):
+                # The curated library already covers common curriculum and
+                # explicitly pending/optional fields. Do not re-research aliases
+                # or every absent style on each upload or owner inspection.
+                continue
             reference = research_reference(event)
             if not reference or event.get("kind") not in {"vocational", "trainee", "short_course", "professional", "soloist", "principal"}:
                 continue

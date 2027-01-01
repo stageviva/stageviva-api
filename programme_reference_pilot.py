@@ -270,7 +270,9 @@ def pilot_report():
         case["passed"] = all(c["passed"] for c in case["checks"])
         case["scores"] = [{"style": r["style"], "score": r["score"], "confidence": r["confidence"],
                            "breakdown": r["breakdown"]} for r in case["assessment"]["styles"] if r["score"] is not None]
+    from programme_reference_data import ACTIVE_IDS
     return {"pilot": REFERENCE_ID, "pilot_revision": 2, "synthetic_only": True, "production_enabled": False,
+            "reference_active_in_private_dna": REFERENCE_ID in ACTIVE_IDS,
             "proposal_status": "pending_review", "reference": reference_record(),
             "source_periods": ["2021/22 course description", "May 2022 inspection", "2026 indexed offer"],
             "scope_note": "Proposed curriculum ranges, limited confidence. No real profiles, ratings, proposals or matching changed.",

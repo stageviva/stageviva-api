@@ -493,7 +493,7 @@ def facts_from_saved_opportunity_evidence(document):
 
 def assess_artist(facts, institutions, today):
     if facts.get("engine_version") == "career-dna-v1":
-        from career_dna import assess_artist as assess_career
+        from programme_references import assess as assess_career
         return assess_career(facts, institutions, today)
     events = [{**e, "style": scoring_style(e.get("style"))} for e in facts.get("events", []) if quotes(e.get("evidence"))]
     styles, questions = [], []

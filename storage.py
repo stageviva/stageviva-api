@@ -2150,8 +2150,13 @@ class StageVivaStorage:
         from career_dna import research_reference
         from institution_identity import reference_key
         names = {reference_key(e.get("institution")) for e in facts.get("events", [])} | {reference_key(research_reference(e)) for e in facts.get("events", [])} | {reference_key(facts.get("company"))}
-        institutions = [i for i in institutions if names & {reference_key(i["name"]), *(reference_key(a) for a in i["aliases"])}]
+        if kind == "artist" and facts.get("engine_version") == "career-dna-v1":
+            from programme_references import relevant_institutions
+            institutions = relevant_institutions(facts, institutions)
+        else:
+            institutions = [i for i in institutions if names & {reference_key(i["name"]), *(reference_key(a) for a in i["aliases"])}]
         result = assess_artist(facts, institutions, date.today()) if kind == "artist" else assess_opportunity(facts, institutions)
+        facts = result.pop("confirmation_facts", facts)
         calculated = copy.deepcopy(result["styles"])
         overrides = json.loads(record["overrides_json"]) if record else {}
         legacy_history = []
@@ -2198,7 +2203,7 @@ class StageVivaStorage:
             result["research_state"] = "researching" if any(e["state"] == "researching" for e in waiting) else "needs_information" if waiting else "ready"
         return {**result, "mode": "shadow", "version": facts.get("engine_version", EVIDENCE_VERSION),
                 "as_of": date.today().isoformat(),
-                "calculation_signature": hashlib.sha256(json.dumps([signature, facts, institutions, SCORING_CONFIG, CALCULATION_POLICY, date.today().isoformat()], sort_keys=True).encode()).hexdigest(),
+                "calculation_signature": hashlib.sha256(json.dumps([signature, facts, institutions, SCORING_CONFIG, CALCULATION_POLICY, result.get("programme_library_revision"), date.today().isoformat()], sort_keys=True).encode()).hexdigest(),
                 "status": "outdated" if outdated else "current", "facts_status": facts.get("provenance", "unknown"),
                 "source_signature": signature, "calculated_styles": calculated, "facts": facts,
                 "unreviewed_institutions": [dict(t) for t in {tuple(sorted(i.items())) for i in unresolved}],

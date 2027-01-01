@@ -156,6 +156,16 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
     def queue(user: Reader, storage: Storage):
         return result({"items": [{key: value for key, value in job.items() if key in {"name", "style", "status", "attempts", "not_before"}} for job in storage.institution_research_jobs()], "read_only": True})
 
+    @app.get("/research/programme-references")
+    def programme_library(user: Reader):
+        from programme_references import library, library_revision
+        return result({"items": library(), "revision": library_revision(), "usage": "private_artist_dna", "matching_activated_by_this_library": False})
+
+    @app.get("/admin/programme-references")
+    def owner_programme_library(owner: OwnerUser):
+        from programme_references import library, library_revision
+        return result({"items": library(), "revision": library_revision(), "usage": "private_artist_dna", "matching_activated_by_this_library": False})
+
     from programme_reference_pilot import register as register_scoring_pilot
     register_scoring_pilot(app, Reader, OwnerUser)
 

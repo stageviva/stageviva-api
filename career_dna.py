@@ -15,7 +15,7 @@ from datetime import date
 from style_assessment import style_key
 
 VERSION = "career-dna-v1"
-CALCULATION_POLICY = "common-curriculum-v2"
+CALCULATION_POLICY = "curated-programme-references-v1"
 STYLES = ("classical_ballet", "contemporary", "jazz", "commercial", "urban_dance",
           "ballroom_latin", "tap", "acting", "singing", "acrobatics")
 ALIASES = {"ballet": "classical_ballet", "ballet_clasico": "classical_ballet",
@@ -192,6 +192,9 @@ def training_range(event, style, institution):
     from institution_curriculum import planned_only
     if not meta.get("locked") and planned_only(style, meta.get("sources", [])):
         return None
+    if (meta.get("origin") == "programme_reference" and not meta.get("locked")
+            and event.get("training_stage") == "graduated" and meta.get("graduation_range_pending")):
+        return None
     ballet = (institution or {}).get("style_metadata", {}).get("classical_ballet", {})
     if style == "jazz" and event.get("training_stage") == "graduated" and ballet.get("context_confirmed") and ballet.get("training_depth") == "specialist" and "classical_ballet" in ballet.get("primary_styles", []):
         if not meta.get("context_confirmed") or meta.get("training_depth") in {None, "unknown", "none"}:
@@ -317,6 +320,8 @@ def assess_artist(facts, institutions, today):
                     base = band[0] + (band[1]-band[0])*position
                     candidates.append(base)
                     details.append({"basis": "training", "institution": ref, "range": list(band), "base": round(base, 2), "origin": e.get("style_origin"), "specialisation_basis": specialisation_basis(own), "formal_major_minor": "not_required", "research_method": meta.get("verification", {}).get("method", "direct_page")})
+                    if meta.get("programme_reference_id"):
+                        details[-1].update(programme_reference_id=meta["programme_reference_id"], curriculum_scope=meta.get("scope", ""))
                     limited |= band == (40, 40) or not meta.get("context_confirmed") or meta.get("confidence") in {"unknown", "limited"}
                 elif ref:
                     pending.append({"name": ref, "style": style})
