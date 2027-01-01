@@ -179,6 +179,28 @@ class ProgrammePilotRouteTest(unittest.TestCase):
             response = self.client.request(method.upper(), "/research/scoring-pilots/ks-dance", headers=self.reader_headers, json={"events": [], "user_id": "not-accepted"})
             self.assertEqual(response.status_code, 405)
 
+    def test_active_reference_library_is_read_only_and_uses_existing_role(self):
+        from storage import StageVivaStorage
+        self.prepare()
+        self.assertEqual(self.client.get("/research/programme-references", headers=self.reader_headers).status_code, 403)
+        self.grant()
+        store = StageVivaStorage(self.database)
+        try:
+            before = list(store.connection.iterdump())
+        finally:
+            store.close()
+        result = self.client.get("/research/programme-references", headers=self.reader_headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(len(result.json()["items"]), 9)
+        self.assertFalse(result.json()["matching_activated_by_this_library"])
+        self.assertEqual(self.client.get("/admin/programme-references", headers=self.reader_headers).status_code, 403)
+        self.assertEqual(self.client.get("/admin/programme-references", headers=self.headers).status_code, 200)
+        store = StageVivaStorage(self.database)
+        try:
+            self.assertEqual(list(store.connection.iterdump()), before)
+        finally:
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

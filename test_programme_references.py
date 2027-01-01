@@ -65,6 +65,8 @@ class ProgrammeReferenceIntegrationTest(unittest.TestCase):
                 end = min(ref["years"][1], 2026) if ref["id"] != "cary-professional-training-programme-v1" else 2028
                 e = fictional_training(institution=ref["school"], programme=ref["programme"], campus=ref["campus"], start_date=f"{end-2}-09-01", end_date=f"{end}-07-01", evidence=["Fictional graduate completed the stated professional programme."])
                 self.assertEqual(reference_for(e, REFERENCES)["id"], ref["id"])
+                integrated = assess_artist(fictional_facts([e]), [], TODAY)
+                self.assertEqual(integrated["programme_references"][0]["reference_id"], ref["id"])
                 calculated, _, reports, _, _ = prepare(fictional_facts([e]), [], REFERENCES)
                 result = calculate(calculated, reports, TODAY)
                 rows = {r["style"]: r for r in result["styles"]}
@@ -74,6 +76,15 @@ class ProgrammeReferenceIntegrationTest(unittest.TestCase):
                     self.assertIsNone(rows[style]["score"])
                 if not ref["terminal_award_verified"]:
                     self.assertTrue(all(r["score"] is None for r in rows.values()))
+
+    def test_all_nine_active_and_original_report_is_preserved(self):
+        from programme_reference_data import SOURCE_REPORT, SOURCE_REPORT_SHA256
+        import hashlib
+        self.assertEqual(len(library()), 9)
+        report = Path(__file__).parent / SOURCE_REPORT
+        self.assertTrue(report.is_file())
+        self.assertIn("KS Dance", report.read_text(encoding="utf-8"))
+        self.assertEqual(hashlib.sha256(report.read_bytes()).hexdigest(), SOURCE_REPORT_SHA256)
 
     def test_wrong_programme_campus_and_cohort_never_use_a_reference(self):
         for fields in ({"programme": "ISTD DDE Level 4"}, {"programme": "Junior School"}, {"programme": "BA Top-up"},

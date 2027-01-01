@@ -3,7 +3,8 @@
 Ranges are proposed training baselines, not measured individual ability. Optional
 subjects and incomplete research are deliberately not promoted to common training.
 """
-ACTIVE_IDS = {"ks-dance-trinity-level-6-common-v1"}
+SOURCE_REPORT = "reference_sources/ballet-programmes-baremo-01.md"
+SOURCE_REPORT_SHA256 = "a5c7833d8744a3968453170e4b86be5301e793a79a3c47f765e9aa6c94a87526"
 
 
 def source(url, quote, period, retrieval="submitted_in_dot_report"):
@@ -94,3 +95,10 @@ REFERENCES = [
            source("https://www.royalballetschool.org.uk/wp-content/uploads/2026/01/Royal-Ballet-School-ISI-Report-November-2025.pdf", "Ballet classes are led by leading practitioners who teach with high levels of expertise.", "November 2025")],
           note="Upper School full vocational/preprofessional award only; no White Lodge, Associates, FD-only or intensives. Jazz prior40 is not proof of regular Jazz teaching."),
 ]
+
+# Activated after the KS integration was verified against the owner's saved CV.
+# The same resolver handles the eight additional programmes and their exclusions.
+ACTIVE_IDS = {reference["id"] for reference in REFERENCES}
+for reference in REFERENCES:
+    reference["source_report"] = SOURCE_REPORT
+    reference["source_report_sha256"] = SOURCE_REPORT_SHA256

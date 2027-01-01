@@ -166,6 +166,7 @@ def prepare(facts, institutions, references=None):
         records.setdefault(canonical, record_for(ref, event, institutions))
         trace = {"event_id": event.get("id"), "reference_id": ref["id"], "canonical_reference": canonical,
                  "original_reference": research_reference(original), "source_period": ref["years"],
+                 "source_report": ref.get("source_report"), "source_report_sha256": ref.get("source_report_sha256"),
                  "pending_styles": ref["pending_styles"], "scope": ref["note"], "sources": ref["sources"]}
         used.append(trace)
         comparable = {k: v for k, v in event.items() if k not in {"id", "evidence", "evidence_sources", "reference_trace"}}
