@@ -212,6 +212,14 @@ def training_range(event, style, institution):
         return max(1, lo+offset), max(1, hi+offset)
     if stage != "graduated":
         return None
+    # Explicit programme ranges are opt-in research references. They describe a
+    # shared curriculum, independently of teaching depth or an individual major.
+    # Existing reports and owner corrections retain their previous behaviour.
+    proposed = meta.get("graduate_range")
+    if (meta.get("origin") == "programme_reference" and meta.get("programme_reference_id")
+            and not meta.get("locked") and isinstance(proposed, list) and len(proposed) == 2
+            and all(type(n) is int for n in proposed) and 1 <= proposed[0] <= proposed[1] <= 100):
+        return tuple(proposed)
     if depth == "specialist" or depth == "substantial" and style in meta.get("primary_styles", []):
         return {"A": (65, 75), "B": (60, 70), "C": (55, 65)}.get(tier)
     primary = meta.get("primary_styles", [])

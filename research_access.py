@@ -156,6 +156,9 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
     def queue(user: Reader, storage: Storage):
         return result({"items": [{key: value for key, value in job.items() if key in {"name", "style", "status", "attempts", "not_before"}} for job in storage.institution_research_jobs()], "read_only": True})
 
+    from programme_reference_pilot import register as register_scoring_pilot
+    register_scoring_pilot(app, Reader, OwnerUser)
+
     from research_proposals import register as register_proposals
     register_proposals(app, CurrentUser, Reader, OwnerUser, Storage, access, scrub)
     from research_drafts import register as register_drafts
