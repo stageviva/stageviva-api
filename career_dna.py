@@ -192,6 +192,12 @@ def training_range(event, style, institution):
     from institution_curriculum import planned_only
     if not meta.get("locked") and planned_only(style, meta.get("sources", [])):
         return None
+    if meta.get("origin") == "programme_reference" and not meta.get("locked"):
+        allowed = meta.get("allowed_training_stages")
+        if allowed is not None and event.get("training_stage") not in allowed:
+            return None
+        if meta.get("suppress_student_ranges") and event.get("training_stage") != "graduated":
+            return None
     if (meta.get("origin") == "programme_reference" and not meta.get("locked")
             and event.get("training_stage") == "graduated" and meta.get("graduation_range_pending")):
         return None

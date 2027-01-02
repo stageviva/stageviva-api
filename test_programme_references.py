@@ -1,4 +1,4 @@
-"""Shared production integration, all nine data records, and source preservation."""
+"""Shared production integration, all programme records, and source preservation."""
 import copy
 import json
 import tempfile
@@ -59,13 +59,13 @@ class ProgrammeReferenceIntegrationTest(unittest.TestCase):
         self.assertEqual(result["confirmation_facts"]["events"][0]["training_stage"], "graduated")
         self.assertIsNotNone(result["styles"][0]["score"])
 
-    def test_all_nine_share_same_resolver_with_pending_fields_respected(self):
+    def test_all_programmes_share_same_resolver_with_pending_fields_respected(self):
         for ref in REFERENCES:
             with self.subTest(reference=ref["id"]):
-                end = min(ref["years"][1], 2026) if ref["id"] != "cary-professional-training-programme-v1" else 2028
+                end = ref["years"][1]
                 e = fictional_training(institution=ref["school"], programme=ref["programme"], campus=ref["campus"], start_date=f"{end-2}-09-01", end_date=f"{end}-07-01", evidence=["Fictional graduate completed the stated professional programme."])
                 self.assertEqual(reference_for(e, REFERENCES)["id"], ref["id"])
-                integrated = assess_artist(fictional_facts([e]), [], TODAY)
+                integrated = assess_artist(fictional_facts([e]), [], date(2030, 1, 1))
                 self.assertEqual(integrated["programme_references"][0]["reference_id"], ref["id"])
                 calculated, _, reports, _, _ = prepare(fictional_facts([e]), [], REFERENCES)
                 result = calculate(calculated, reports, TODAY)
@@ -77,10 +77,10 @@ class ProgrammeReferenceIntegrationTest(unittest.TestCase):
                 if not ref["terminal_award_verified"]:
                     self.assertTrue(all(r["score"] is None for r in rows.values()))
 
-    def test_all_nine_active_and_original_report_is_preserved(self):
+    def test_all_programmes_active_and_original_report_is_preserved(self):
         from programme_reference_data import SOURCE_REPORT, SOURCE_REPORT_SHA256
         import hashlib
-        self.assertEqual(len(library()), 9)
+        self.assertEqual(len(library()), 19)
         report = Path(__file__).parent / SOURCE_REPORT
         self.assertTrue(report.is_file())
         self.assertIn("KS Dance", report.read_text(encoding="utf-8"))

@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from datetime import date
 
 from career_dna import STYLES, assess_artist, research_reference
 from institution_identity import qualification_terms, reference_key
@@ -28,9 +29,17 @@ def library_revision():
 
 
 def reference_for(event, references=None):
-    if event.get("kind") != "vocational":
-        return None
-    for item in references if references is not None else library():
+    candidates = []
+    for base in references if references is not None else library():
+        common = {k: v for k, v in base.items() if k != "variants"}
+        candidates.append(common)
+        for variant in base.get("variants", []):
+            candidates.append({**common, **variant})
+    for item in candidates:
+        if event.get("kind") not in item.get("accepted_kinds", ["vocational"]):
+            continue
+        if event.get("kind") == "trainee" and event.get("paid") is True:
+            continue  # A paid engagement must not be silently reclassified.
         if key(event.get("institution")) not in {key(a) for a in item["school_aliases"]}:
             continue
         programme = qualification_terms(event.get("programme"))
@@ -83,7 +92,7 @@ def curriculum_only_quote(quote):
     return bool(re.search(r"\b(?:curriculum|syllabus|programme|program|course|school)\b.{0,70}\b(?:includes?|covers?|offers?|teaches?|taught)\b|\bstudents (?:study|train|learn)\b", quote, re.I)) and not re.search(r"\b(?:I|my)\b", quote, re.I)
 
 
-def audit(facts, references):
+def audit(facts, references, today=None):
     prepared, issues = copy.deepcopy(facts), []
     for event in prepared.get("events", []):
         ref = reference_for(event, references)
@@ -102,10 +111,17 @@ def audit(facts, references):
         positive = re.sub(r"not (?:yet )?(?:graduated|completed)", "", text, flags=re.I)
         complete = bool(re.search(r"\bgraduated\b|\bcompleted (?:the )?(?:Trinity Level 6 Diploma|Level 6 Diploma in Professional Dance)\b", positive, re.I))
         stage = event.get("training_stage")
-        if (stage == "graduated" and incomplete) or (stage in {"initial", "advanced"} and complete) or (complete and incomplete):
+        end = str(event.get("end_date") or "")
+        future_completion = False
+        if today and stage == "graduated" and re.fullmatch(r"\d{4}(?:-\d{2})?(?:-\d{2})?", end):
+            try:
+                future_completion = date.fromisoformat((end + "-01-01")[:10]) > today
+            except ValueError:
+                pass
+        if future_completion or (stage == "graduated" and incomplete) or (stage in {"initial", "advanced"} and complete) or (complete and incomplete):
             event["training_stage"] = "unknown"
             event["stage_conflict"] = {"proposed_stage": stage, "evidence": list(quotes)}
-            issues.append({"event_id": event.get("id"), "field": "training_stage", "reason": "source_stage_conflict"})
+            issues.append({"event_id": event.get("id"), "field": "training_stage", "reason": "future_completion" if future_completion else "source_stage_conflict"})
     return prepared, issues
 
 
@@ -123,6 +139,8 @@ def record_for(ref, event, cached):
                 "graduate_range": band, "graduation_range_pending": bool(pending) or not ref["terminal_award_verified"],
                 "sources": ref["sources"], "scope": ref["note"],
                 "verification": {"method": "curated_dot_programme_reference"}}
+        meta["allowed_training_stages"] = ref.get("subject_stages", {}).get(style)
+        meta["suppress_student_ranges"] = ref.get("suppress_student_ranges", False)
         record["tiers"][style] = "B" if band else "Unreviewed"
         record["style_metadata"][style] = meta
         # Equivalent exact diploma reports can carry owner corrections; never
@@ -131,7 +149,7 @@ def record_for(ref, event, cached):
         for inst in cached:
             for candidate in [inst["name"], *inst.get("aliases", [])]:
                 candidate_ref = reference_from_name(candidate, [ref])
-                if candidate_ref and candidate_ref["id"] == ref["id"]:
+                if candidate_ref and candidate_ref["id"] == ref["id"] and candidate_ref.get("variant") == ref.get("variant"):
                     raw_cohort = re.search(r"cohort:\s*([^;\]]+)", candidate)
                     if raw_cohort and key(raw_cohort[1]) != key(event.get("cohort")):
                         continue
@@ -145,9 +163,9 @@ def record_for(ref, event, cached):
     return record
 
 
-def prepare(facts, institutions, references=None):
+def prepare(facts, institutions, references=None, today=None):
     references = references if references is not None else library()
-    audited, issues = audit(facts, references)
+    audited, issues = audit(facts, references, today)
     calculated = copy.deepcopy(audited)
     if any(reference_for(e, references) for e in calculated.get("events", [])):
         for ability in calculated.get("abilities", []):
@@ -160,11 +178,15 @@ def prepare(facts, institutions, references=None):
             continue
         original = copy.deepcopy(event)
         event.update(institution=ref["school"], programme=ref["programme"], campus=ref["campus"])
+        if event.get("kind") == "trainee":
+            event["kind"] = "vocational"  # Finishing-course context, not employment.
+            event["performing"] = False
         event["programme_reference_id"] = ref["id"]
         event["reference_trace"] = [original]
         canonical = research_reference(event)
         records.setdefault(canonical, record_for(ref, event, institutions))
         trace = {"event_id": event.get("id"), "reference_id": ref["id"], "canonical_reference": canonical,
+                 "variant": ref.get("variant"),
                  "original_reference": research_reference(original), "source_period": ref["years"],
                  "source_report": ref.get("source_report"), "source_report_sha256": ref.get("source_report_sha256"),
                  "pending_styles": ref["pending_styles"], "scope": ref["note"], "sources": ref["sources"]}
@@ -189,7 +211,7 @@ def prepare(facts, institutions, references=None):
 
 
 def assess(facts, institutions, today):
-    calculated, audited, reports, used, issues = prepare(facts, institutions)
+    calculated, audited, reports, used, issues = prepare(facts, institutions, today=today)
     result = assess_artist(calculated, reports, today)
     result.update(programme_references=used, programme_reference_checks=issues,
                   programme_library_revision=library_revision())

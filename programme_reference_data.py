@@ -96,9 +96,15 @@ REFERENCES = [
           note="Upper School full vocational/preprofessional award only; no White Lodge, Associates, FD-only or intensives. Jazz prior40 is not proof of regular Jazz teaching."),
 ]
 
+from programme_reference_uk_batch02 import references as uk_batch02
+
+for reference in uk_batch02(entry, source):
+    reference["source_report_sha256"] = "e04205a311eccafec4b00b8759a294cf6fa78769e4792096ef7bdd5ac4d4c4e1"
+    REFERENCES.append(reference)
+
 # Activated after the KS integration was verified against the owner's saved CV.
 # The same resolver handles the eight additional programmes and their exclusions.
 ACTIVE_IDS = {reference["id"] for reference in REFERENCES}
 for reference in REFERENCES:
-    reference["source_report"] = SOURCE_REPORT
-    reference["source_report_sha256"] = SOURCE_REPORT_SHA256
+    reference.setdefault("source_report", SOURCE_REPORT)
+    reference.setdefault("source_report_sha256", SOURCE_REPORT_SHA256)
