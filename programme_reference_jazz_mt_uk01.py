@@ -13,7 +13,7 @@ def expand(values):
     return {CODES[k]: v for k, v in values.items()}
 
 
-def references(entry):
+def reference_factory(entry, report=SOURCE_REPORT, report_sha256=SOURCE_REPORT_SHA256):
     def make(id, school, programme, aliases, titles, campuses, years, g, ia, primary, urls,
              note, pending=None, presence=(), provisional=None, **extra):
         ranges = expand(g)
@@ -33,9 +33,15 @@ def references(entry):
                     primary_styles=main, training_depths=depths, student_ranges=students,
                     pending_styles=unresolved, proposed_graduate_ranges=expand(provisional or {}),
                     style_confidence={s: "medium" if s in main and s in ranges else "limited" for s in CODES.values()},
-                    source_report=SOURCE_REPORT, source_report_sha256=SOURCE_REPORT_SHA256,
+                    source_report=report, source_report_sha256=report_sha256,
                     note=note, **extra)
         return row
+
+    return make
+
+
+def references(entry):
+    make = reference_factory(entry)
 
     mt = "Trinity Level 6 Diploma in Professional Musical Theatre"
     rows = [

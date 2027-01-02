@@ -112,6 +112,11 @@ from programme_reference_jazz_mt_uk01 import references as jazz_mt_uk01, planned
 REFERENCES.extend(jazz_mt_uk01(entry))
 PLANNED_REFERENCES = planned_references(entry)
 
+from programme_reference_jazz_mt_uk02 import references as jazz_mt_uk02, planned_references as planned_uk02
+
+REFERENCES.extend(jazz_mt_uk02(entry))
+PLANNED_REFERENCES.extend(planned_uk02(entry))
+
 # Verified programme references; prospective programmes remain outside the active resolver.
 ACTIVE_IDS = {reference["id"] for reference in REFERENCES}
 for reference in REFERENCES:

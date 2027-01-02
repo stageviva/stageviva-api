@@ -193,6 +193,10 @@ def training_range(event, style, institution):
     if not meta.get("locked") and planned_only(style, meta.get("sources", [])):
         return None
     if meta.get("origin") == "programme_reference" and not meta.get("locked"):
+        if event.get("training_stage") == "graduated" and meta.get("completion_not_before"):
+            completed = re.match(r"^(\d{4})", str(event.get("end_date") or ""))
+            if not completed or int(completed[1]) < meta["completion_not_before"]:
+                return None
         if meta.get("explicit_student_ranges") and event.get("training_stage") != "graduated":
             proposed = meta.get("student_ranges", {}).get(event.get("training_stage"))
             if (isinstance(proposed, list) and len(proposed) == 2

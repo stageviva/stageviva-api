@@ -63,7 +63,8 @@ class ProgrammeReferenceIntegrationTest(unittest.TestCase):
         for ref in REFERENCES:
             with self.subTest(reference=ref["id"]):
                 end = ref["years"][1]
-                e = fictional_training(institution=ref["school"], programme=ref["programme"], campus=ref["campus"], start_date=f"{end-2}-09-01", end_date=f"{end}-07-01", evidence=["Fictional graduate completed the stated professional programme."])
+                start = end - max(2, ref.get("minimum_completion_years", 0))
+                e = fictional_training(institution=ref["school"], programme=ref["programme"], campus=ref["campus"], start_date=f"{start}-09-01", end_date=f"{end}-07-01", evidence=["Fictional graduate completed the stated professional programme."])
                 self.assertEqual(reference_for(e, REFERENCES)["id"], ref["id"])
                 integrated = assess_artist(fictional_facts([e]), [], date(2030, 1, 1))
                 self.assertEqual(integrated["programme_references"][0]["reference_id"], ref["id"])
@@ -74,13 +75,13 @@ class ProgrammeReferenceIntegrationTest(unittest.TestCase):
                     self.assertEqual(rows[style]["breakdown"]["evidence_bases"][0]["range"], band)
                 for style in ref["pending_styles"]:
                     self.assertIsNone(rows[style]["score"])
-                if not ref["terminal_award_verified"]:
+                if not ref["terminal_award_verified"] and not ref.get("completion_based_ranges"):
                     self.assertTrue(all(r["score"] is None for r in rows.values()))
 
     def test_all_programmes_active_and_original_report_is_preserved(self):
         from programme_reference_data import SOURCE_REPORT, SOURCE_REPORT_SHA256
         import hashlib
-        self.assertEqual(len(library()), 40)
+        self.assertEqual(len(library()), 86)
         report = Path(__file__).parent / SOURCE_REPORT
         self.assertTrue(report.is_file())
         self.assertIn("KS Dance", report.read_text(encoding="utf-8"))

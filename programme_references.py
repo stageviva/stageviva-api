@@ -72,26 +72,35 @@ def reference_for(event, references=None):
             continue
         if start and end and int(start[1]) > int(end[1]):
             continue
+        if item.get("minimum_completion_years") and event.get("training_stage") == "graduated":
+            if start and end and int(end[1]) - int(start[1]) < item["minimum_completion_years"]:
+                continue  # Do not bind a contradictory shorter course to a three-year diploma.
         # Unknown dates do not establish a new historical/future cohort. They
         # permit only the limited-confidence common reference, with scope shown.
         return item
     return None
 
 
-def reference_from_name(name, references):
+def reference_from_name(name, references, context=None):
     raw = str(name or "")
     fields = dict(re.findall(r"(programme|campus|cohort):\s*([^;\]]+)", raw))
+    if context and "cohort" not in fields:
+        cohort = context.get("cohort")
+        if key(cohort) in {"", "unknown", "not specified"}:
+            cohort = str(context.get("end_date") or "")[:4]
+        if re.match(r"^\d{4}", str(cohort or "")):
+            fields["cohort"] = cohort
     return reference_for({"kind": "vocational", "institution": raw.split("[", 1)[0].strip(), **fields}, references)
 
 
 def relevant_institutions(facts, institutions):
     references = library()
     wanted = {reference_key(e.get("institution")) for e in facts.get("events", [])} | {reference_key(research_reference(e)) for e in facts.get("events", [])}
-    matched = {r["id"] for e in facts.get("events", []) if (r := reference_for(e, references))}
+    matched = [(e, r) for e in facts.get("events", []) if (r := reference_for(e, references))]
     selected = []
     for inst in institutions:
         names = [inst["name"], *inst.get("aliases", [])]
-        if wanted & {reference_key(n) for n in names} or any((r := reference_from_name(n, references)) and r["id"] in matched for n in names):
+        if wanted & {reference_key(n) for n in names} or any(reference_from_name(n, [ref], event) for n in names for event, ref in matched):
             selected.append(inst)
     return selected
 
@@ -146,7 +155,7 @@ def record_for(ref, event, cached):
         meta = {"origin": "programme_reference", "programme_reference_id": ref["id"],
                 "confidence": ref["confidence"], "locked": False, "context_confirmed": confirmed,
                 "training_depth": depth, "primary_styles": ref["primary_styles"],
-                "graduate_range": band, "graduation_range_pending": bool(pending) or not ref["terminal_award_verified"],
+                "graduate_range": band, "graduation_range_pending": bool(pending) or (not ref["terminal_award_verified"] and not ref.get("completion_based_ranges")),
                 "sources": ref["sources"], "scope": ref["note"],
                 "verification": {"method": "curated_dot_programme_reference"}}
         meta["allowed_training_stages"] = ref.get("subject_stages", {}).get(style)
@@ -154,6 +163,7 @@ def record_for(ref, event, cached):
         meta["explicit_student_ranges"] = "student_ranges" in ref
         meta["student_ranges"] = ref.get("student_ranges", {}).get(style, {})
         meta["confidence"] = ref.get("style_confidence", {}).get(style, ref["confidence"])
+        meta["completion_not_before"] = ref.get("style_completion_not_before", {}).get(style)
         record["tiers"][style] = "B" if band else "Unreviewed"
         record["style_metadata"][style] = meta
         # Equivalent exact diploma reports can carry owner corrections; never
@@ -161,7 +171,7 @@ def record_for(ref, event, cached):
         candidates = []
         for inst in cached:
             for candidate in [inst["name"], *inst.get("aliases", [])]:
-                candidate_ref = reference_from_name(candidate, [ref])
+                candidate_ref = reference_from_name(candidate, [ref], event)
                 if candidate_ref and candidate_ref["id"] == ref["id"] and candidate_ref.get("variant") == ref.get("variant"):
                     raw_cohort = re.search(r"cohort:\s*([^;\]]+)", candidate)
                     if raw_cohort and key(raw_cohort[1]) != key(event.get("cohort")):
@@ -222,7 +232,9 @@ def prepare(facts, institutions, references=None, today=None):
     # Supersede stale AI curriculum for these exact programmes; owner metadata
     # was carried across above. Other employers/programmes keep their reports.
     used_ids = {u["reference_id"] for u in used}
-    cache = [i for i in institutions if not any((r := reference_from_name(n, references)) and r["id"] in used_ids for n in [i["name"], *i.get("aliases", [])])]
+    contexts = [(e, r) for e in events if (r := reference_for(e, references)) and r["id"] in used_ids]
+    cache = [i for i in institutions if not any(reference_from_name(n, [ref], event)
+             for n in [i["name"], *i.get("aliases", [])] for event, ref in contexts)]
     return calculated, audited, [*cache, *records.values()], used, issues
 
 

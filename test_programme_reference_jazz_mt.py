@@ -13,7 +13,7 @@ from programme_references import library, prepare, reference_for
 def event(prefix, **changes):
     ref = next(r for r in REFERENCES if r['id'].startswith(prefix))
     fields = dict(institution=ref['school'], programme=ref['programme'], campus=ref['campus'],
-                  start_date=f"{ref['years'][1]-2}-09-01", end_date=f"{ref['years'][1]}-07-01")
+                  start_date=f"{ref['years'][1]-max(2, ref.get('minimum_completion_years', 0))}-09-01", end_date=f"{ref['years'][1]}-07-01")
     return fictional_training(**{**fields, **changes})
 
 
@@ -107,7 +107,7 @@ class JazzMTTest(unittest.TestCase):
         calculated, _, _, _, _ = prepare(fs, [])
         self.assertEqual(professional_duration(calculated['events'], date(2030,1,1))['years'],0)
         self.assertEqual(fs,before)
-        self.assertEqual(len(library()),40)
+        self.assertEqual(len(library()),86)
 
 
 if __name__ == '__main__':
