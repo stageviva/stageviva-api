@@ -21,15 +21,16 @@ def entry(id, school, programme, aliases, programmes, campuses, years, ranges, s
 
 
 REFERENCES = [
-    entry("ks-dance-trinity-level-6-common-v1", "KS Dance", "Trinity Level 6 Diploma in Professional Dance",
-          ["KS Dance Ltd", "KSDance Warrington", "Kate Simmons Dance"],
+    entry("ks-dance-trinity-level-6-common-v1", "Sculpture Dance Arts", "Trinity Level 6 Diploma in Professional Dance",
+          ["KS Dance", "KS", "KS Dance Ltd", "KSDance Warrington", "KS Dance Warrington", "Kate Simmons Dance", "Kate Simmons", "Sculpture", "Sculpture Dance", "Sculpture Dance Arts Ltd", "Sculture", "Sculture Dance Arts"],
           ["Trinity Level 6 Diploma", "Level 6 Diploma in Professional Dance"],
           ["Warrington", "Warrington UK", "Warrington United Kingdom"], [2021, 2026],
           {"classical_ballet": [60, 70], "contemporary": [55, 65], "jazz": [40, 55]},
           [source("https://files.ofsted.gov.uk/v1/file/50188361", "a relevant core curriculum of classical ballet, contemporary and jazz dance", "May 2022", "direct_document"),
            source("https://ksd-online.co.uk/wp-content/uploads/2022/05/COURSE-DESCRIPTION-21-22.pdf", "Key + Supporting Skills in the 3 main dance genres: Classical Ballet, Jazz and Contemporary", "2021/22"),
-           source("https://ksd-online.co.uk/level-6-performers-course/", "Students major and minor in the 3 main genre; Ballet, Jazz and Contemporary", "2026 indexed offer", "indexed_only_in_dot_report")],
-          note="Common core only; DDE, junior, BA top-up and Allegrodance are separate. Optional vocal/MT provision is not universal training.",
+           source("https://ksd-online.co.uk/level-6-performers-course/", "Students major and minor in the 3 main genre; Ballet, Jazz and Contemporary", "2026 indexed offer", "indexed_only_in_dot_report"),
+           {"url": "https://sculpturedancearts.co.uk/courses.html", "summary": "Current Sculpture course identifies the three-year Trinity Level6 professional dancer diploma with Ballet, Contemporary and Jazz core; DDE and postgraduate provision are separate.", "source_period": "Current programme checked January2027; not retroactive proof of optional subjects", "retrieval": "direct_page"}],
+          note="Sculpture Dance Arts, formerly KS Dance / Kate Simmons Dance (continuity confirmed by the owner). One institution, not additional training. Historic 2021–2026 Level6 common core only; DDE, junior, BA top-up, postgraduate and Allegrodance are separate. Optional vocal/MT provision is not universal training. Current curriculum is not applied retroactively to add optional styles.",
           source_revision="926b2360a130e074892a5212e04d4bdccacf17502012988739da7662913f273a"),
     entry("pepa-flores-professional-classical-v1", "Conservatorio Profesional de Danza Pepa Flores", "Enseñanzas Profesionales de Danza - Danza Clásica",
           ["Conservatorio Profesional de Danza", "CPD Pepa Flores", "CPD Málaga"],
@@ -101,6 +102,10 @@ from programme_reference_uk_batch02 import references as uk_batch02
 for reference in uk_batch02(entry, source):
     reference["source_report_sha256"] = "e04205a311eccafec4b00b8759a294cf6fa78769e4792096ef7bdd5ac4d4c4e1"
     REFERENCES.append(reference)
+
+from programme_reference_uk_identities import references as uk_identities
+
+REFERENCES.extend(uk_identities(entry))
 
 # Activated after the KS integration was verified against the owner's saved CV.
 # The same resolver handles the eight additional programmes and their exclusions.

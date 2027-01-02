@@ -80,7 +80,7 @@ class ProgrammeReferenceIntegrationTest(unittest.TestCase):
     def test_all_programmes_active_and_original_report_is_preserved(self):
         from programme_reference_data import SOURCE_REPORT, SOURCE_REPORT_SHA256
         import hashlib
-        self.assertEqual(len(library()), 19)
+        self.assertEqual(len(library()), 21)
         report = Path(__file__).parent / SOURCE_REPORT
         self.assertTrue(report.is_file())
         self.assertIn("KS Dance", report.read_text(encoding="utf-8"))

@@ -191,7 +191,7 @@ class ProgrammePilotRouteTest(unittest.TestCase):
             store.close()
         result = self.client.get("/research/programme-references", headers=self.reader_headers)
         self.assertEqual(result.status_code, 200)
-        self.assertEqual(len(result.json()["items"]), 19)
+        self.assertEqual(len(result.json()["items"]), 21)
         self.assertFalse(result.json()["matching_activated_by_this_library"])
         self.assertEqual(self.client.get("/admin/programme-references", headers=self.reader_headers).status_code, 403)
         self.assertEqual(self.client.get("/admin/programme-references", headers=self.headers).status_code, 200)

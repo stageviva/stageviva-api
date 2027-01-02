@@ -78,7 +78,7 @@ class UKBatchTest(unittest.TestCase):
         self.assertEqual([s['score'] for s in first['styles']], [s['score'] for s in both['styles']])
 
     def test_original_reports_are_retained_with_separate_hashes(self):
-        self.assertEqual(len(library()), 19)
+        self.assertEqual(len(library()), 21)
         for ref in REFERENCES:
             actual = hashlib.sha256((Path(__file__).parent / ref['source_report']).read_bytes()).hexdigest()
             self.assertEqual(actual, ref['source_report_sha256'])
