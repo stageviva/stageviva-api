@@ -158,13 +158,13 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
 
     @app.get("/research/programme-references")
     def programme_library(user: Reader):
-        from programme_references import library, library_revision
-        return result({"items": library(), "revision": library_revision(), "usage": "private_artist_dna", "matching_activated_by_this_library": False})
+        from programme_references import library, library_revision, planned_library
+        return result({"items": library(), "planned_items": planned_library(), "revision": library_revision(), "usage": "private_artist_dna", "matching_activated_by_this_library": False})
 
     @app.get("/admin/programme-references")
     def owner_programme_library(owner: OwnerUser):
-        from programme_references import library, library_revision
-        return result({"items": library(), "revision": library_revision(), "usage": "private_artist_dna", "matching_activated_by_this_library": False})
+        from programme_references import library, library_revision, planned_library
+        return result({"items": library(), "planned_items": planned_library(), "revision": library_revision(), "usage": "private_artist_dna", "matching_activated_by_this_library": False})
 
     from programme_reference_pilot import register as register_scoring_pilot
     register_scoring_pilot(app, Reader, OwnerUser)

@@ -107,8 +107,12 @@ from programme_reference_uk_identities import references as uk_identities
 
 REFERENCES.extend(uk_identities(entry))
 
-# Activated after the KS integration was verified against the owner's saved CV.
-# The same resolver handles the eight additional programmes and their exclusions.
+from programme_reference_jazz_mt_uk01 import references as jazz_mt_uk01, planned_references
+
+REFERENCES.extend(jazz_mt_uk01(entry))
+PLANNED_REFERENCES = planned_references(entry)
+
+# Verified programme references; prospective programmes remain outside the active resolver.
 ACTIVE_IDS = {reference["id"] for reference in REFERENCES}
 for reference in REFERENCES:
     reference.setdefault("source_report", SOURCE_REPORT)

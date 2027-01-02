@@ -193,6 +193,13 @@ def training_range(event, style, institution):
     if not meta.get("locked") and planned_only(style, meta.get("sources", [])):
         return None
     if meta.get("origin") == "programme_reference" and not meta.get("locked"):
+        if meta.get("explicit_student_ranges") and event.get("training_stage") != "graduated":
+            proposed = meta.get("student_ranges", {}).get(event.get("training_stage"))
+            if (isinstance(proposed, list) and len(proposed) == 2
+                    and all(type(n) is int for n in proposed) and 1 <= proposed[0] <= proposed[1] <= 100
+                    and meta.get("context_confirmed")):
+                return tuple(proposed)
+            return None  # No generic fallback for an unverified subject/stage.
         allowed = meta.get("allowed_training_stages")
         if allowed is not None and event.get("training_stage") not in allowed:
             return None

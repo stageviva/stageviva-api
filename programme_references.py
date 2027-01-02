@@ -12,7 +12,7 @@ from datetime import date
 
 from career_dna import STYLES, assess_artist, research_reference
 from institution_identity import qualification_terms, reference_key
-from programme_reference_data import ACTIVE_IDS, REFERENCES
+from programme_reference_data import ACTIVE_IDS, REFERENCES, PLANNED_REFERENCES
 
 
 def key(value):
@@ -22,6 +22,10 @@ def key(value):
 
 def library():
     return copy.deepcopy([r for r in REFERENCES if r["id"] in ACTIVE_IDS])
+
+
+def planned_library():
+    return copy.deepcopy(PLANNED_REFERENCES)
 
 
 def library_revision():
@@ -36,6 +40,8 @@ def reference_for(event, references=None):
         for variant in base.get("variants", []):
             candidates.append({**common, **variant})
     for item in candidates:
+        if item.get("calculation_enabled") is False:
+            continue
         if event.get("kind") not in item.get("accepted_kinds", ["vocational"]):
             continue
         if event.get("kind") == "trainee" and event.get("paid") is True:
@@ -58,6 +64,8 @@ def reference_for(event, references=None):
                 continue
         end = re.match(r"^(\d{4})(?:-|$)", str(event.get("end_date") or ""))
         start = re.match(r"^(\d{4})(?:-|$)", str(event.get("start_date") or ""))
+        if item.get("requires_dated_evidence") and not end and key(cohort) in {"", "unknown", "not specified"}:
+            continue
         if end and not lo <= int(end[1]) <= hi:
             continue
         if start and int(start[1]) > hi:
@@ -118,10 +126,12 @@ def audit(facts, references, today=None):
                 future_completion = date.fromisoformat((end + "-01-01")[:10]) > today
             except ValueError:
                 pass
-        if future_completion or (stage == "graduated" and incomplete) or (stage in {"initial", "advanced"} and complete) or (complete and incomplete):
+        impossible_award = (stage == "graduated" and ref.get("first_graduation_year")
+                            and re.match(r"^\d{4}", end) and int(end[:4]) < ref["first_graduation_year"])
+        if impossible_award or future_completion or (stage == "graduated" and incomplete) or (stage in {"initial", "advanced"} and complete) or (complete and incomplete):
             event["training_stage"] = "unknown"
             event["stage_conflict"] = {"proposed_stage": stage, "evidence": list(quotes)}
-            issues.append({"event_id": event.get("id"), "field": "training_stage", "reason": "future_completion" if future_completion else "source_stage_conflict"})
+            issues.append({"event_id": event.get("id"), "field": "training_stage", "reason": "award_before_first_cohort" if impossible_award else "future_completion" if future_completion else "source_stage_conflict"})
     return prepared, issues
 
 
@@ -141,6 +151,9 @@ def record_for(ref, event, cached):
                 "verification": {"method": "curated_dot_programme_reference"}}
         meta["allowed_training_stages"] = ref.get("subject_stages", {}).get(style)
         meta["suppress_student_ranges"] = ref.get("suppress_student_ranges", False)
+        meta["explicit_student_ranges"] = "student_ranges" in ref
+        meta["student_ranges"] = ref.get("student_ranges", {}).get(style, {})
+        meta["confidence"] = ref.get("style_confidence", {}).get(style, ref["confidence"])
         record["tiers"][style] = "B" if band else "Unreviewed"
         record["style_metadata"][style] = meta
         # Equivalent exact diploma reports can carry owner corrections; never
@@ -178,6 +191,9 @@ def prepare(facts, institutions, references=None, today=None):
             continue
         original = copy.deepcopy(event)
         event.update(institution=ref["school"], programme=ref["programme"], campus=ref["campus"])
+        if ref.get("requires_dated_evidence") and key(event.get("cohort")) in {"", "unknown", "not specified"}:
+            # Keep historical curriculum versions distinct in report/cache keys.
+            event["cohort"] = str(event.get("end_date", ""))[:4]
         if event.get("kind") == "trainee":
             event["kind"] = "vocational"  # Finishing-course context, not employment.
             event["performing"] = False

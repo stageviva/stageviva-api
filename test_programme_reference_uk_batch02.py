@@ -68,7 +68,11 @@ class UKBatchTest(unittest.TestCase):
                               ('lsc-', 'BA (Hons) Theatre Dance (Classical Ballet)'),
                               ('hammond-', 'Professional Diploma Musical Theatre')]:
             with self.subTest(prefix=prefix):
-                self.assertIsNone(reference_for({**event(prefix), 'programme': wrong}))
+                found = reference_for({**event(prefix), 'programme': wrong})
+                if prefix == 'hammond-':
+                    self.assertEqual(found['id'], 'hammond-musical-theatre-diploma-v1')
+                else:
+                    self.assertIsNone(found)
         self.assertIsNone(reference_for({**event('nbs-'), 'campus': 'Leeds'}))
 
     def test_postgraduate_context_preserves_prior_ks_training_without_bonus(self):
@@ -78,7 +82,7 @@ class UKBatchTest(unittest.TestCase):
         self.assertEqual([s['score'] for s in first['styles']], [s['score'] for s in both['styles']])
 
     def test_original_reports_are_retained_with_separate_hashes(self):
-        self.assertEqual(len(library()), 21)
+        self.assertEqual(len(library()), 40)
         for ref in REFERENCES:
             actual = hashlib.sha256((Path(__file__).parent / ref['source_report']).read_bytes()).hexdigest()
             self.assertEqual(actual, ref['source_report_sha256'])
