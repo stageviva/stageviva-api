@@ -36,7 +36,7 @@ def values(raw, field=None):
 
 
 def nationalities(identity):
-    return values(identity["nationalities"]) if "nationalities" in identity else values(identity.get("nationality"))
+    return values(identity.get("nationalities")) or values(identity.get("nationality"))
 
 
 def language_names(document):

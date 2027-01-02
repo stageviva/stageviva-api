@@ -32,6 +32,9 @@ class CvFollowupLaunchTest(unittest.TestCase):
         styles = next(row for row in result if row["id"] == "all_disciplines")
         self.assertEqual(set(styles["selected_options"]), {"Ballet", "Jazz"})
         self.assertEqual(len(styles["options"]), 10)
+        old_shape = profile()
+        old_shape["identity"].update(nationalities=[], nationality="Irish")
+        self.assertNotIn("nationality", {row["id"] for row in questions(old_shape, data)})
 
     def test_only_five_questions_and_specialities_come_last(self):
         data = assessment([event(training_stage="unknown")])
