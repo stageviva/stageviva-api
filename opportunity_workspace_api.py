@@ -258,6 +258,9 @@ def register(app, OwnerUser, Storage, admin_view, imports_dir):
             }
         )
         workflow["history"] = history[-30:]
+        if owner.get("research_publisher"):
+            d.setdefault("research_draft", {}).update(status="published", visible=True, published=True,
+                                                      source_status="editorially_verified")
         if owner.get("research_editor"):
             from opportunity_overrides import changes
             def path_value(doc, path):
@@ -321,6 +324,18 @@ def register(app, OwnerUser, Storage, admin_view, imports_dir):
                 raise HTTPException(
                     409, "This opportunity changed. Reload before saving."
                 )
+            if owner.get("research_publisher"):
+                from research_publication import validate
+                validate(storage, owner["id"], latest, storage.get_evidence_assessment("opportunity", identifier, latest["opportunity"], repair=False))
+                storage.connection.execute("INSERT INTO app_settings(key,value) VALUES(?,?)",
+                    ("research-publication:"+identifier, json.dumps({"actor": owner["id"], "owner_test_by": owner.get("owner_test_by"), "at": datetime.now(timezone.utc).isoformat(), "revision": payload.revision})))
+                source_draft_id = latest["opportunity"].get("research_draft", {}).get("source_draft_id")
+                draft_key = "research-draft:" + str(source_draft_id)
+                draft_row = storage.connection.execute("SELECT value FROM app_settings WHERE key=?", (draft_key,)).fetchone()
+                if draft_row:
+                    draft_entry = json.loads(draft_row[0])
+                    draft_entry.update(status="published", visible=True, published=True, published_at=datetime.now(timezone.utc).isoformat())
+                    storage.connection.execute("UPDATE app_settings SET value=? WHERE key=?", (json.dumps(draft_entry), draft_key))
             facts = normalise_facts(facts)
             storage.save_scoring_facts("opportunity", identifier, facts, d)
             saved_record = storage.connection.execute(

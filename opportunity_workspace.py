@@ -260,7 +260,7 @@ def workspace_record(item, assessment=None):
     bucket = (
         ("complete" if completion == "complete" else "missing_info")
         if live
-        else "not_valid" if invalid else "missing_essentials"
+        else "not_valid" if invalid else "missing_essentials" if any(not r["complete"] for r in checks) else "ready_to_publish"
     )
     return {
         "bucket": bucket,

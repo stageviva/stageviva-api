@@ -54,6 +54,21 @@ def register(app, CurrentUser, Storage, access, imports_dir):
             doc["stageviva_admin"] = {"created_by_researcher": user["id"], "created_at": now}
             db.execute("INSERT INTO opportunities(id,listing_url,title,source_name,source_url,category,opportunity_json,created_at,updated_at,visible,hidden_reason) VALUES(?,?,?,?,?,?,?,?,?,0,'manual')",
                        (oid,url,draft.title,"Dot research",(draft.source_urls or [draft.company_website])[0],"research",json.dumps(doc),now,now))
+            # Draft levels are editorial estimates, not AI-derived company scores.
+            # Persist them in the same canonical evidence store used by the editor.
+            # Do not enqueue research or create a paid analysis merely to promote.
+            from evidence_scoring import document_signature
+            styles = doc["stageviva_workflow"]["styles"]
+            facts = {"engine_version": "career-dna-v1", "company": draft.organisation or "unknown",
+                     "equal_primary_disciplines": draft.equal_primary_disciplines,
+                     "requirements": [{"style": r["style"], "primary": r["primary"],
+                                       "importance": r["importance"], "level_wording": "unknown", "evidence": r["evidence"]} for r in styles],
+                     "conditions": [{"name": name, "category": "other", "importance": importance,
+                                     "operator": "unknown", "values": [], "evidence": [name], "role_group": "all"}
+                                    for importance, names in (("mandatory", draft.mandatory_requirements), ("preferred", draft.preferred_requirements)) for name in names]}
+            overrides = {r["style"]: {"row": r, "actor": user["id"], "source_signature": document_signature(doc)} for r in styles}
+            db.execute("INSERT INTO evidence_assessments(kind,entity_id,facts_json,source_signature,overrides_json) VALUES('opportunity',?,?,?,?)",
+                       (oid, json.dumps(facts), document_signature(doc), json.dumps(overrides)))
             entry["catalogue_opportunity_id"] = oid
             entry["catalogue_created_at"] = now
             db.execute("UPDATE app_settings SET value=? WHERE key=?", (json.dumps(entry),"research-draft:"+identifier))

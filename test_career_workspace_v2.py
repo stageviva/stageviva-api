@@ -362,7 +362,7 @@ class OpportunityV2Test(unittest.TestCase):
         d["stageviva_workflow"]["completion"] = "complete"
         self.assertEqual(workspace_record(item)["bucket"], "complete")
         item["visible"] = False
-        self.assertEqual(workspace_record(item)["bucket"], "missing_essentials")
+        self.assertEqual(workspace_record(item)["bucket"], "ready_to_publish")
         d["dates"]["application_deadline"] = field("2000-01-01")
         self.assertEqual(workspace_record(item)["bucket"], "not_valid")
 

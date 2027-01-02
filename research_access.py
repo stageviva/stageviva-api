@@ -7,7 +7,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from opportunity_workspace import workspace_record
 from opportunity_presentation import opportunity_detail
@@ -28,10 +28,13 @@ def access(storage, user_id):
     drafts = enabled and saved.get("create_drafts") is True
     manage = enabled and saved.get("manage_catalogue") is True
     edit = enabled and saved.get("edit_catalogue") is True
-    return {"role": ROLE if enabled else None, "read_only": not (propose or drafts or manage or edit),
+    publish = enabled and saved.get("publish_catalogue") is True
+    used = storage.connection.execute("SELECT COUNT(*) FROM app_settings WHERE key LIKE 'research-publication:%' AND json_extract(value,'$.actor')=?", (user_id,)).fetchone()[0]
+    return {"role": ROLE if enabled else None, "read_only": not (propose or drafts or manage or edit or publish),
+            "can_publish_catalogue": publish, "publication_limit": saved.get("publication_limit", 1), "publications_used": used,
             "can_edit_catalogue": edit,
             "can_submit_proposals": propose, "can_create_drafts": drafts, "can_manage_catalogue": manage,
-            "scopes": [*SCOPES, *(["research:propose"] if propose else []), *(["opportunities:draft:create"] if drafts else []), *(["opportunities:catalogue:manage"] if manage else []), *(["opportunities:catalogue:edit"] if edit else [])] if enabled else [], "enabled": enabled}
+            "scopes": [*SCOPES, *(["research:propose"] if propose else []), *(["opportunities:draft:create"] if drafts else []), *(["opportunities:catalogue:manage"] if manage else []), *(["opportunities:catalogue:edit"] if edit else []), *(["opportunities:catalogue:publish"] if publish else [])] if enabled else [], "enabled": enabled}
 
 
 def scrub(data):
@@ -49,6 +52,8 @@ class ResearchAccessChange(BaseModel):
     create_drafts: bool | None = None
     manage_catalogue: bool | None = None
     edit_catalogue: bool | None = None
+    publish_catalogue: bool | None = None
+    publication_limit: int | None = Field(default=None, ge=1, le=1000)
 
 
 def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email, workspace_save=None):
@@ -101,7 +106,8 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email, 
         drafts = payload.create_drafts if payload.create_drafts is not None else saved.get("create_drafts", False)
         manage = payload.manage_catalogue if payload.manage_catalogue is not None else saved.get("manage_catalogue", False)
         edit = payload.edit_catalogue if payload.edit_catalogue is not None else saved.get("edit_catalogue", False)
-        entry = {"edit_catalogue": payload.enabled and edit, "manage_catalogue": payload.enabled and manage, "actor": owner["id"], "enabled": payload.enabled, "submit_proposals": payload.enabled and propose, "create_drafts": payload.enabled and drafts, "at": datetime.now(timezone.utc).isoformat()}
+        publish = payload.publish_catalogue if payload.publish_catalogue is not None else saved.get("publish_catalogue", False)
+        entry = {"publish_catalogue": payload.enabled and publish, "publication_limit": payload.publication_limit if payload.publication_limit is not None else saved.get("publication_limit", 1), "edit_catalogue": payload.enabled and edit, "manage_catalogue": payload.enabled and manage, "actor": owner["id"], "enabled": payload.enabled, "submit_proposals": payload.enabled and propose, "create_drafts": payload.enabled and drafts, "at": datetime.now(timezone.utc).isoformat()}
         saved = {**entry, "audit": [*saved.get("audit", []), entry][-50:]}
         storage.connection.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(saved)))
         storage.connection.commit()
@@ -191,3 +197,6 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email, 
 
     from research_catalogue_editor import register as register_editor
     register_editor(app, CurrentUser, Storage, access, scrub, workspace_save)
+
+    from research_publication import register as register_publication
+    register_publication(app, CurrentUser, OwnerUser, Storage, access, scrub, workspace_save)
