@@ -125,6 +125,48 @@ class ResearchCatalogueEditorTest(unittest.TestCase):
         doc["identity"]["title"]["value"] = "Do not replace owner correction"
         self.assertEqual(self.client.patch(self.path, headers=self.reader_headers, json=self.payload(opportunity=doc)).status_code, 409)
 
+    def test_existing_live_conflicts_and_missing_score_do_not_block_research_save(self):
+        self.setup_editor(live=True)
+        store = StageVivaStorage(self.database)
+        raw = store.get_opportunity_for_admin(self.opportunity_id)["opportunity"]
+        raw["stageviva_review"]["conflicts"] = ["Source A and source B disagree about rehearsal pay"]
+        store.connection.execute("UPDATE opportunities SET opportunity_json=? WHERE id=?", (json.dumps(raw), self.opportunity_id))
+        store.connection.commit()
+        store.close()
+        doc = self.detail()["opportunity"]
+        doc["identity"]["description"]["value"] = "A professional ballet company seeks dancers for its upcoming season."
+        result = self.client.patch(self.path, headers=self.reader_headers, json=self.payload(opportunity=doc))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(result.json()["workspace"]["live"])
+        self.assertEqual(result.json()["opportunity"]["stageviva_review"]["conflicts"], raw["stageviva_review"]["conflicts"])
+        self.assertEqual(result.json()["workspace"]["completion"], "missing_info")
+        refused = self.client.patch(self.path, headers=self.reader_headers, json=self.payload(completion="complete"))
+        self.assertEqual(refused.status_code, 422, refused.text)
+        self.assertIn("Missing info", refused.text)
+
+    def test_existing_live_edit_cannot_remove_application_essential(self):
+        self.setup_editor(live=True)
+        doc = self.detail()["opportunity"]
+        doc["application"] = {}
+        response = self.client.patch(self.path, headers=self.reader_headers, json=self.payload(opportunity=doc))
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn("remove essential", response.text)
+        self.assertTrue(self.detail()["workspace"]["live"])
+
+    def test_research_catalogue_loads_only_requested_page(self):
+        self.setup_editor()
+        with patch.object(StageVivaStorage, "list_all_opportunities", side_effect=AssertionError("Full catalogue decoded")), patch.object(StageVivaStorage, "get_opportunity_for_admin", wraps=None) as get:
+            # An empty page still reports the real total without loading any document.
+            response = self.client.get("/research/opportunities?limit=1&offset=999", headers=self.reader_headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertGreaterEqual(response.json()["total"], 1)
+            self.assertEqual(response.json()["items"], [])
+            get.assert_not_called()
+        with patch.object(StageVivaStorage, "list_all_opportunities", side_effect=AssertionError("Full catalogue decoded")):
+            response = self.client.get("/research/opportunities?limit=1&offset=0", headers=self.reader_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["items"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -113,13 +113,18 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email, 
 
     @app.get("/research/opportunities")
     def catalogue(user: Reader, storage: Storage, limit: int = 50, offset: int = 0):
-        items = [item for item in storage.list_all_opportunities() if not item["opportunity"].get("stageviva_admin", {}).get("deleted")]
         limit, offset = min(100, max(1, limit)), max(0, offset)
+        # Load only the requested page. Source/history-heavy documents from
+        # every other page must not be decoded on each research list refresh.
+        where = "COALESCE(json_extract(opportunity_json,'$.stageviva_admin.deleted'),0)=0"
+        total = storage.connection.execute(f"SELECT COUNT(*) FROM opportunities WHERE {where}").fetchone()[0]
+        identifiers = storage.connection.execute(f"SELECT id FROM opportunities WHERE {where} ORDER BY updated_at DESC,id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
         rows = []
-        for item in items[offset:offset + limit]:
+        for identifier in identifiers:
+            item = storage.get_opportunity_for_admin(identifier[0])
             record = workspace_record(item, assessment(storage, item))
             rows.append({"opportunity_id": item["id"], "title": item["title"], "updated_at": item.get("updated_at"), "workspace": {key: value for key, value in record.items() if key != "opportunity"}})
-        return result({"items": rows, "total": len(items), "offset": offset, "limit": limit, "read_only": True})
+        return result({"items": rows, "total": total, "offset": offset, "limit": limit, "read_only": True})
 
     @app.get("/research/opportunities/{identifier}")
     def detail(identifier: str, user: Reader, storage: Storage):

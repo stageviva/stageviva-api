@@ -282,6 +282,7 @@ def register(app, OwnerUser, Storage, admin_view, imports_dir):
         )
         missing = [r["label"] for r in essentials(d) if not r["complete"]]
         publish = item["visible"] if payload.publish is None else payload.publish
+        publishing = bool(publish and not item["visible"])
         invalid = invalid_reason(d)
         conflicts = d.get("stageviva_review", {}).get("conflicts", [])
         if conflicts and payload.resolve_conflicts:
@@ -291,19 +292,24 @@ def register(app, OwnerUser, Storage, admin_view, imports_dir):
                 "at": datetime.now(timezone.utc).isoformat(),
             }
             d["stageviva_review"]["conflicts"] = []
-        elif conflicts and publish:
+        elif conflicts and publishing:
             raise HTTPException(
                 422, "Resolve the conflicting source details before publishing."
             )
-        if publish and (missing or invalid):
+        previous_missing = {row["label"] for row in record["essentials"] if not row["complete"]}
+        newly_missing = [label for label in missing if label not in previous_missing]
+        newly_invalid = invalid if invalid != invalid_reason(record["opportunity"]) else None
+        if publish and ((publishing and (missing or invalid)) or newly_missing or newly_invalid):
             raise HTTPException(
                 422,
                 {
-                    "message": "This opportunity cannot go live yet.",
-                    "missing": missing,
-                    "invalid_reason": invalid,
+                    "message": "This opportunity cannot go live yet." if publishing else "This edit would remove essential information or make the existing opportunity invalid.",
+                    "missing": missing if publishing else newly_missing,
+                    "invalid_reason": invalid if publishing else newly_invalid,
                 },
             )
+        if payload.completion == "complete" and (conflicts or missing or invalid):
+            raise HTTPException(422, "This opportunity still has unresolved details. Save as Missing info instead; its Live/Not live state will be kept.")
         # Preserve evidence metadata in the supplied document; only explicit owner changes become overrides.
         # Commit facts, manual score overrides and the public listing together.
         try:
