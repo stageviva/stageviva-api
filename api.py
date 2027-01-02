@@ -2977,6 +2977,12 @@ def admin_career_matching_status(owner: OwnerUser, storage: Storage) -> dict:
     return {"enabled": enabled, "version": "stageviva-career-v2", "v2_enabled": bool(storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone()), "updated_records": counts, "numeric_refresh_jobs": numeric_matching_jobs.status(storage)}
 
 
+@app.get("/admin/career-matching/readiness")
+def admin_matching_readiness(owner: OwnerUser, storage: Storage) -> dict:
+    from matching_readiness import audit
+    return audit(storage)
+
+
 class CareerMatchingSwitch(BaseModel):
     enabled: bool
     rubric: str | None = None
