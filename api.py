@@ -1285,12 +1285,18 @@ def get_profile_questions(user: CurrentUser, storage: Storage) -> dict[str, Any]
     return {"questions": _private_fact_questions(user["id"], artist["dna"], storage)}
 
 
+def _career_v2_matching_enabled(storage: StageVivaStorage) -> bool:
+    """Both rollout switches are required; never enable matching as a side effect."""
+    return storage.career_v2_matching_enabled()
+
+
 def _match_artist_against_catalogue(
     artist_id: str, artist_dna: dict[str, Any], storage: StageVivaStorage,
     *, targets: list[str] | None = None, reuse_existing: bool = False, progress: Any = None,
 ) -> dict[str, int]:
     matched = queued = failed = budget_blocked = configuration_blocked = 0
-    refresh_limit = None if storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone() else max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20")))
+    deterministic = _career_v2_matching_enabled(storage)
+    refresh_limit = None if deterministic else max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20")))
     opportunities = storage.list_opportunity_dnas(limit=None if targets is not None else refresh_limit)
     if targets is not None:
         opportunities = [(key, value) for key, value in opportunities if key in set(targets)]
@@ -1301,12 +1307,18 @@ def _match_artist_against_catalogue(
     pending = []
     registered = storage.connection.execute("SELECT id FROM users WHERE artist_id=?", (artist_id,)).fetchone()
     for opportunity_id, opportunity in opportunities:
+        if deterministic and not is_current_opportunity(opportunity):
+            continue
         numeric = storage.career_match(registered[0], opportunity_id) if registered else None
         if numeric is not None:
             storage.upsert_match(artist_id, opportunity_id, numeric)
             matched += 1
             if _is_actionable_match(numeric) and numeric.get("overall", {}).get("recommendation") in {"strong_match", "good_match"}:
                 queued += int(storage.queue_notification(artist_id, opportunity_id, numeric))
+            continue
+        if deterministic:
+            # Missing evidence/account or a withdrawn listing must not trigger
+            # a billable legacy comparison, or reuse an old AI percentage.
             continue
         cached = prior.get(opportunity_id) or storage.cached_match(artist_id, opportunity_id, match_input_signature(artist_dna, opportunity))
         if cached is None:
@@ -1350,8 +1362,14 @@ def _match_opportunity_against_registered_artists(
 ) -> dict[str, int]:
     """Refresh all scores after an owner adds or materially corrects a listing."""
     matched = queued = new_matches = 0
+    deterministic = _career_v2_matching_enabled(storage)
+    if deterministic and not is_current_opportunity(opportunity):
+        return {"matched_artists": 0, "queued_notifications": 0, "remaining": False}
     artist_limit = max(1, int(os.getenv("STAGEVIVA_MAX_ARTISTS_PER_OPPORTUNITY", "20")))
-    for artist_id, artist_dna in storage.list_registered_artists()[:artist_limit]:
+    artists = storage.list_registered_artists()
+    if not deterministic:
+        artists = artists[:artist_limit]
+    for artist_id, artist_dna in artists:
         account = storage.connection.execute("SELECT id FROM users WHERE artist_id=?", (artist_id,)).fetchone()
         numeric = storage.career_match(account[0], opportunity_id) if account else None
         if numeric is not None:
@@ -1359,6 +1377,8 @@ def _match_opportunity_against_registered_artists(
             matched += 1
             if _is_actionable_match(numeric) and numeric.get("overall", {}).get("recommendation") in {"strong_match", "good_match"}:
                 queued += int(storage.queue_notification(artist_id, opportunity_id, numeric))
+            continue
+        if deterministic:
             continue
         if storage.cached_match(artist_id, opportunity_id, match_input_signature(artist_dna, opportunity)) is not None:
             matched += 1
@@ -1388,6 +1408,10 @@ def _store_artist_and_refresh_cached_guards(
     """Save profile edits without a catalogue-wide billable rematch."""
     artist_dna = normalise_profile(artist_dna)
     artist_id = storage.upsert_artist_for_user(user_id, artist_dna)
+    if _career_v2_matching_enabled(storage):
+        # Answers/edits can make a previously absent comparison relevant.
+        # Revisit the full live catalogue, using only local arithmetic.
+        return _match_artist_against_catalogue(artist_id, artist_dna, storage)
     refreshed = queued = 0
     for opportunity_id, opportunity, existing_match in storage.list_cached_matches_for_artist(artist_id):
         result = storage.career_match(user_id, opportunity_id, existing=existing_match)
@@ -1733,7 +1757,10 @@ def _finish_uploaded_cv_matches(user_id: str) -> None:
             return
         targets = json.loads(job.get("matching_targets_json") or "null")
         if targets is None:
-            targets = [key for key, _ in storage.list_opportunity_dnas(limit=None if storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone() else max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20"))))]
+            deterministic = _career_v2_matching_enabled(storage)
+            targets = [key for key, opportunity in storage.list_opportunity_dnas(
+                limit=None if deterministic else max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20"))))
+                if not deterministic or is_current_opportunity(opportunity)]
         result = _match_artist_against_catalogue(artist["id"], artist["dna"], storage,
             targets=targets, reuse_existing=resuming,
             progress=lambda completed: storage.save_matching_progress(user_id, targets, completed))

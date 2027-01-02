@@ -204,6 +204,7 @@ class CvUploadSafetyTest(unittest.TestCase):
 
     def test_partial_matching_failure_is_reported_instead_of_claiming_success(self):
         storage = Mock()
+        storage.career_v2_matching_enabled.return_value = False
         storage.connection.execute.return_value.fetchone.return_value = None
         storage.cached_match.return_value = None
         storage.list_opportunity_dnas.return_value = [("one", {}), ("two", {})]

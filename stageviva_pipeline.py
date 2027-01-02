@@ -190,9 +190,17 @@ def run_pipeline(
             if not storage.opportunity_by_listing_url(item.listing_url)["visible"]:
                 continue
             for artist_id, artist in artist_records:
-                if storage.cached_match(artist_id, opportunity_id, match_input_signature(artist, opportunity)) is not None:
-                    continue
-                result = match(artist, opportunity)
+                if storage.career_v2_matching_enabled():
+                    account = storage.connection.execute("SELECT id FROM users WHERE artist_id=?", (artist_id,)).fetchone()
+                    result = storage.career_match(account[0], opportunity_id) if account else None
+                    if result is None:
+                        # No legacy AI comparisons in the numerical rollout,
+                        # including imports from the scheduled discovery lane.
+                        continue
+                else:
+                    if storage.cached_match(artist_id, opportunity_id, match_input_signature(artist, opportunity)) is not None:
+                        continue
+                    result = match(artist, opportunity)
                 storage.upsert_match(artist_id, opportunity_id, result)
                 stored_matches += 1
                 if notification_policy.should_notify(result) and storage.queue_notification(

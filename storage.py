@@ -2271,6 +2271,13 @@ class StageVivaStorage:
         """, (artist_id, opportunity_id, json.dumps(match, ensure_ascii=False), _utc_now()))
         self.connection.commit()
 
+    def career_v2_matching_enabled(self) -> bool:
+        """Read-only rollout check shared by API and scheduled discovery."""
+        return self.connection.execute(
+            "SELECT COUNT(*) FROM app_settings WHERE key IN "
+            "('career-numeric-matching','career-v2-matching') AND value='true'"
+        ).fetchone()[0] == 2
+
     def career_match(self, user_id: str, opportunity_id: str, *, existing: dict | None = None) -> dict | None:
         """Owner-activated rollout. No AI calls; shared by generation and reads."""
         if not self.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone():
