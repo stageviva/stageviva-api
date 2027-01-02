@@ -72,7 +72,10 @@ class NumericMatchingRefreshTest(unittest.TestCase):
         profile["identity"]["height_cm"] = 180
         with patch.object(self.store, "career_match", return_value=self.result()):
             outcome = api._store_artist_and_refresh_cached_guards(self.user["id"], profile, self.store)
-        self.assertEqual(outcome["matched_opportunities"], 3)
+            import numeric_matching_jobs
+            self.assertTrue(outcome["queued_rematch"])
+            self.assertEqual(self.store.list_cached_matches_for_artist(self.artist), [])
+            self.assertTrue(numeric_matching_jobs.process_one(self.store, lambda identifier, dna, store: api._match_artist_against_catalogue(identifier, dna, store, numeric_only=True)))
         self.assertEqual({key for key, _, _ in self.store.list_cached_matches_for_artist(self.artist)}, identifiers)
         self.ai_mock.assert_not_called()
 
@@ -99,6 +102,17 @@ class NumericMatchingRefreshTest(unittest.TestCase):
         self.assertEqual(result["matched_artists"], 0)
         calculate.assert_not_called()
         self.ai_mock.assert_not_called()
+
+    def test_one_comparison_batch_reuses_artist_and_institution_snapshot(self):
+        first, _ = self.add_opportunity(1)
+        second, _ = self.add_opportunity(2)
+        context = {}
+        with patch.object(self.store, "list_scoring_institutions", wraps=self.store.list_scoring_institutions) as institutions, patch.object(self.store, "get_evidence_assessment", wraps=self.store.get_evidence_assessment) as assess:
+            self.assertIsNotNone(self.store.career_match(self.user["id"], first, context=context))
+            self.assertIsNotNone(self.store.career_match(self.user["id"], second, context=context))
+        institutions.assert_called_once()
+        self.assertEqual(sum(call.args[0] == "artist" for call in assess.call_args_list), 1)
+        self.assertEqual(sum(call.args[0] == "opportunity" for call in assess.call_args_list), 2)
 
     def test_scheduled_discovery_also_uses_only_numeric_matching(self):
         from stageviva_pipeline import run_pipeline

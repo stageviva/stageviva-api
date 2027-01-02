@@ -36,6 +36,8 @@ def artist_fact(artist, assessment, condition):
     if confirmed is not None:
         return confirmed
     if category == "capability":
+        if any(key(name) == key(condition["name"]) for name in artist.get("confirmed_specialities", [])):
+            return True
         rows = [r for r in assessment.get("facts", {}).get("abilities", []) if key(r.get("name")) == name and r.get("evidence")]
         answers = {r.get("present") for r in rows if type(r.get("present")) is bool}
         if len(answers) == 1:
@@ -50,15 +52,20 @@ def artist_fact(artist, assessment, condition):
         return None
     if category == "experience":
         style = discipline(condition.get("name"))
+        if assessment.get("facts", {}).get("no_professional_experience") is True:
+            return 0
         row = next((r for r in assessment.get("styles", []) if discipline(r.get("style")) == style), {}) if style else {}
         exp = row.get("breakdown", {}).get("duration", {}) if style else assessment.get("experience", {})
+        reported = artist.get("professional_experience_years_confirmed")
+        if not style and type(reported) in {int, float} and 0 <= reported <= 80 and (exp.get("incomplete") or not exp.get("has_period")):
+            return max(float(reported), float(exp.get("years") or 0))
         if not exp.get("has_period"):
             return None
         return (exp["years"], exp.get("years_max", exp["years"])) if exp.get("incomplete") else exp.get("years")
     if category == "height":
+        from cv_followup_questions import height_cm
         text = str(value(artist, "physical", "height") or "")
-        match = re.fullmatch(r"(\d{3}(?:\.\d+)?)\s*cm", text, re.I)
-        return float(match[1]) if match else None
+        return height_cm(text)
     if category == "gender":
         gender = norm(value(artist, "identity", "gender"))
         return gender if gender in {"male", "female", "non-binary", "non_binary"} else None

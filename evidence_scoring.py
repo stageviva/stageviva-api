@@ -636,6 +636,8 @@ def profile_fact_questions(facts):
     school_asked = paid_asked = False
     for event in facts.get("events", []):
         token = event_token(event)
+        if event.get("self_reported"):
+            continue
         if token in seen:
             continue
         seen.add(token)
@@ -689,7 +691,14 @@ def apply_fact_answers(facts, answers):
                 e[field] = value
                 e["evidence"] = [*e.get("evidence", []), f"Performer confirmed {field}: {value}"][-3:]
         elif field == "training_stage":
-            mapping = {"Recreational/basic": "recreational", "Intermediate classes": "intermediate", "Initial professional stage": "initial", "Advanced professional stage": "advanced", "Graduated": "graduated"}
+            mapping = {"Recreational/basic": "recreational", "Intermediate classes": "intermediate", "Initial professional stage": "initial", "Advanced professional stage": "advanced", "Graduated": "graduated", "Still studying — initial stage": "initial", "Still studying — advanced stage": "advanced"}
+            if value == "Left before completing":
+                for e in targets:
+                    e["completion_status"] = "left_before_completion"
+                    e.setdefault("deferred_fields", []).append("training_stage")
+                    e.setdefault("confirmed_fields", []).append("completion_status")
+                applied += 1
+                continue
             if value not in mapping:
                 raise ValueError("Choose a training stage or Prefer not to say.")
             for e in targets:

@@ -15,7 +15,7 @@ from datetime import date
 from style_assessment import style_key
 
 VERSION = "career-dna-v1"
-CALCULATION_POLICY = "curated-programme-references-v1"
+CALCULATION_POLICY = "curated-programme-references-v2-self-reported-baseline"
 STYLES = ("classical_ballet", "contemporary", "jazz", "commercial", "urban_dance",
           "ballroom_latin", "tap", "acting", "singing", "acrobatics")
 ALIASES = {"ballet": "classical_ballet", "ballet_clasico": "classical_ballet",
@@ -290,7 +290,7 @@ def assess_artist(facts, institutions, today):
     for event in events:
         direct = discipline(event.get("style"))
         for style in role_styles(event):
-            by_style[style].append({**event, "style": style, "style_origin": "cv"})
+            by_style[style].append({**event, "style": style, "style_origin": "self_reported" if event.get("self_reported") else "cv"})
         ref = research_reference(event)
         institution = institution_for(ref, institutions) if ref else None
         if event.get("kind") in {"vocational", "trainee"}:
@@ -366,11 +366,16 @@ def assess_artist(facts, institutions, today):
         responsibility = max((responsibility_bonus(e, today) for e in own), default=0)
         unresolved = any(p["style"] == "programme" for p in pending) or any(p["style"] == style for p in pending if p["name"] in {research_reference(e) for e in own})
         score = bounded_score(max(candidates)+years+responsibility) if candidates else None
-        if not candidates and not unresolved:
+        provisional = score is None and any(e.get("kind") == "listed" and e.get("self_reported") is True for e in own)
+        if provisional:
+            score = 40
+            limited = True
+            details.append({"basis": "self_reported", "base": 40, "verified": False})
+        if not candidates and not unresolved and not provisional:
             questions.append({"id": "style_evidence:"+style, "question": f"What training or performing experience do you have in {style.replace('_', ' ')}?", "evidence": list(dict.fromkeys(q for e in own for q in e.get("evidence", [])))[:3]})
-        rows.append({"style": style, "score": score, "basis": "career_evidence" if score else "research_pending" if unresolved else "insufficient_evidence",
+        rows.append({"style": style, "score": score, "basis": "self_reported" if provisional else "career_evidence" if score else "research_pending" if unresolved else "insufficient_evidence",
                      "importance": "not_applicable", "confidence": "unknown" if score is None else "limited" if limited or unresolved or time["incomplete"] else "moderate",
-                     "reason": f"Best substantiated base {round(max(candidates), 2) if candidates else 'unknown'}; relevant professional time +{years:.2f}; responsibility +{responsibility}.",
+                     "reason": "Provisional 40: performer-confirmed comfort only; no technical level or professional experience verified." if provisional else f"Best substantiated base {round(max(candidates), 2) if candidates else 'unknown'}; relevant professional time +{years:.2f}; responsibility +{responsibility}.",
                      "evidence": list(dict.fromkeys(q for e in own for q in e.get("evidence", [])))[:3],
                      "breakdown": {"evidence_bases": details, "year_bonus": round(years, 2), "role_bonus": responsibility, "duration": time}})
     duration = professional_duration(events, today)

@@ -29,9 +29,10 @@ class ProfileCompletionTest(unittest.TestCase):
         inst = school(e, {s:'substantial' for s in ['classical_ballet','contemporary','jazz','commercial','tap','acting','singing']})
         inst['name'] = 'Example Arts [programme: three-year Diploma in Dance and Performing Arts]'
         a = assess_artist(f,[inst],date(2026,12,24))
-        self.assertEqual({r['style'] for r in a['styles']}, {x['name'] for x in f['abilities']})
-        self.assertTrue(all(type(r['score']) is int for r in a['styles']))
-        self.assertNotIn('urban_dance', {r['style'] for r in a['styles']})
+        from career_dna import STYLES
+        self.assertEqual({r['style'] for r in a['styles']}, set(STYLES))
+        self.assertTrue(all(type(r['score']) is int for r in a['styles'] if r['style'] in {x['name'] for x in f['abilities']}))
+        self.assertIsNone(next(r['score'] for r in a['styles'] if r['style']=='urban_dance'))
         self.assertEqual(profile_fact_questions(f), [])
 
     def test_listing_a_style_never_creates_a_fictitious_school_or_level(self):
@@ -151,9 +152,9 @@ class ProfileCompletionTest(unittest.TestCase):
         assessment={'version':'career-dna-v1','status':'current','facts_status':'source_checked','facts':f,'styles':[]}
         store=Mock(); store.get_evidence_assessment.return_value=assessment; store.list_opportunity_dnas.return_value=[]
         dna={'identity':{'age':25,'gender':'female','nationality':'British','location':'London'},'eligibility':{'work_rights':'UK'},'preferences':{'availability':'Available now','relocation_preferences':'Yes, internationally','contract_preferences':['Paid company contract'],'preferred_countries':['Worldwide'],'location_priority':'Flexible preference'}}
-        self.assertNotIn('Jazz', next(q['options'] for q in api._private_fact_questions('user',dna,store) if q['id']=='all_disciplines'))
+        self.assertIn('Jazz', next(q['selected_options'] for q in api._private_fact_questions('user',dna,store) if q['id']=='all_disciplines'))
         f['abilities']=[]; f['events'][0]['style']='jazz'
-        self.assertNotIn('Jazz', next(q['options'] for q in api._private_fact_questions('user',dna,store) if q['id']=='all_disciplines'))
+        self.assertIn('Jazz', next(q['selected_options'] for q in api._private_fact_questions('user',dna,store) if q['id']=='all_disciplines'))
 
 
 if __name__=='__main__': unittest.main()

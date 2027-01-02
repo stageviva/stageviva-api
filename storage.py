@@ -1196,6 +1196,8 @@ class StageVivaStorage:
         self.connection.execute("DELETE FROM evidence_assessments WHERE kind='artist' AND entity_id=?", (user_id,))
         if self.connection.execute("SELECT 1 FROM sqlite_master WHERE name='scoring_backfill_jobs'").fetchone():
             self.connection.execute("DELETE FROM scoring_backfill_jobs WHERE kind='artist' AND entity_id=?", (user_id,))
+        if self.connection.execute("SELECT 1 FROM sqlite_master WHERE name='numeric_match_refresh_jobs'").fetchone():
+            self.connection.execute("DELETE FROM numeric_match_refresh_jobs WHERE user_id=?", (user_id,))
         artist_id = str(user.get("artist_id") or "")
         from profile_setup import intake_key
         self.connection.execute("DELETE FROM app_settings WHERE key IN (?,?)", (intake_key(user_id), "questionnaire-profile:"+user_id))
@@ -2116,7 +2118,7 @@ class StageVivaStorage:
             "Waiting for the AI allowance to reset" if paused else "Research unavailable; an automatic retry is scheduled", _utc_now(), job["name_key"], job["token"]))
         self.connection.commit()
 
-    def get_evidence_assessment(self, kind: str, entity_id: str, document: dict, *, repair: bool = True) -> dict:
+    def get_evidence_assessment(self, kind: str, entity_id: str, document: dict, *, repair: bool = True, institutions: list | None = None) -> dict:
         from career_dna import CALCULATION_POLICY
         record = self.connection.execute("SELECT * FROM evidence_assessments WHERE kind=? AND entity_id=?", (kind, entity_id)).fetchone()
         signature = document_signature(document)
@@ -2146,7 +2148,16 @@ class StageVivaStorage:
             for style in sorted(current - known):
                 facts.setdefault("events", []).append({"id": f"self-listed-{style}", "kind": "listed", "style": style,
                     "institution": "unknown", "evidence": ["Performer-listed style; training and experience not yet confirmed"]})
-        institutions = self.list_scoring_institutions(include_sources=False)
+            if facts.get("engine_version") == "career-dna-v1":
+                reported = {discipline(style) for style in document.get("self_reported_disciplines", [])} - {None}
+                for style in reported:
+                    identifier = f"self-listed-{style}"
+                    event = next((event for event in facts.get("events", []) if event.get("id") == identifier), None)
+                    if event is None:
+                        event = {"id": identifier, "kind": "listed", "style": style, "institution": "unknown", "evidence": ["Performer confirmed they are comfortable performing this discipline"]}
+                        facts.setdefault("events", []).append(event)
+                    event["self_reported"] = True
+        institutions = self.list_scoring_institutions(include_sources=False) if institutions is None else institutions
         from career_dna import research_reference
         from institution_identity import reference_key
         names = {reference_key(e.get("institution")) for e in facts.get("events", [])} | {reference_key(research_reference(e)) for e in facts.get("events", [])} | {reference_key(facts.get("company"))}
@@ -2278,17 +2289,29 @@ class StageVivaStorage:
             "('career-numeric-matching','career-v2-matching') AND value='true'"
         ).fetchone()[0] == 2
 
-    def career_match(self, user_id: str, opportunity_id: str, *, existing: dict | None = None) -> dict | None:
+    def career_match(self, user_id: str, opportunity_id: str, *, existing: dict | None = None, context: dict | None = None) -> dict | None:
         """Owner-activated rollout. No AI calls; shared by generation and reads."""
         if not self.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone():
             return None
-        artist = self.get_artist_for_user(user_id)
+        context = {} if context is None else context
+        artists = context.setdefault("artists", {})
+        if user_id not in artists:
+            artists[user_id] = self.get_artist_for_user(user_id)
+        artist = artists[user_id]
         target = self.get_opportunity_for_admin(opportunity_id)
         if not artist or not target or not target["visible"] or target.get("hidden_reason"):
             return None
         v2 = bool(self.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone())
-        a = self.get_evidence_assessment("artist", user_id, artist["dna"])
-        o = self.get_evidence_assessment("opportunity", opportunity_id, target["opportunity"])
+        if "institutions" not in context:
+            context["institutions"] = self.list_scoring_institutions(include_sources=False)
+        assessments = context.setdefault("assessments", {})
+        def assessed(kind, identifier, document):
+            key = (kind, identifier, document_signature(document))
+            if key not in assessments:
+                assessments[key] = self.get_evidence_assessment(kind, identifier, document, institutions=context["institutions"])
+            return assessments[key]
+        a = assessed("artist", user_id, artist["dna"])
+        o = assessed("opportunity", opportunity_id, target["opportunity"])
         if not v2 and (a.get("version") != "career-dna-v1" or a.get("status") != "current" or o.get("version") != "career-dna-v1" or o.get("status") != "current"):
             return None
         if v2:

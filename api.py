@@ -1215,6 +1215,9 @@ def _matching_profile_questions(artist_dna: dict[str, Any]) -> list[dict[str, An
 
 def _private_fact_questions(user_id: str, dna: dict, storage: StageVivaStorage) -> list[dict]:
     assessment = storage.get_evidence_assessment("artist", user_id, dna)
+    if assessment.get("version") == "career-dna-v1":
+        from cv_followup_questions import questions
+        return questions(dna, assessment)
     base = _matching_profile_questions(dna)
     preferences = dna.get("preferences", {})
     if assessment.get("version") == "career-dna-v1":
@@ -1292,10 +1295,10 @@ def _career_v2_matching_enabled(storage: StageVivaStorage) -> bool:
 
 def _match_artist_against_catalogue(
     artist_id: str, artist_dna: dict[str, Any], storage: StageVivaStorage,
-    *, targets: list[str] | None = None, reuse_existing: bool = False, progress: Any = None,
+    *, targets: list[str] | None = None, reuse_existing: bool = False, progress: Any = None, numeric_only: bool = False,
 ) -> dict[str, int]:
     matched = queued = failed = budget_blocked = configuration_blocked = 0
-    deterministic = _career_v2_matching_enabled(storage)
+    deterministic = numeric_only or _career_v2_matching_enabled(storage)
     refresh_limit = None if deterministic else max(1, int(os.getenv("STAGEVIVA_MAX_MATCHES_PER_REFRESH", "20")))
     opportunities = storage.list_opportunity_dnas(limit=None if targets is not None else refresh_limit)
     if targets is not None:
@@ -1306,10 +1309,11 @@ def _match_artist_against_catalogue(
     # then keep database writes serial so SQLite remains reliable.
     pending = []
     registered = storage.connection.execute("SELECT id FROM users WHERE artist_id=?", (artist_id,)).fetchone()
+    context = {}
     for opportunity_id, opportunity in opportunities:
         if deterministic and not is_current_opportunity(opportunity):
             continue
-        numeric = storage.career_match(registered[0], opportunity_id) if registered else None
+        numeric = storage.career_match(registered[0], opportunity_id, context=context) if registered else None
         if numeric is not None:
             storage.upsert_match(artist_id, opportunity_id, numeric)
             matched += 1
@@ -1369,9 +1373,10 @@ def _match_opportunity_against_registered_artists(
     artists = storage.list_registered_artists()
     if not deterministic:
         artists = artists[:artist_limit]
+    context = {}
     for artist_id, artist_dna in artists:
         account = storage.connection.execute("SELECT id FROM users WHERE artist_id=?", (artist_id,)).fetchone()
-        numeric = storage.career_match(account[0], opportunity_id) if account else None
+        numeric = storage.career_match(account[0], opportunity_id, context=context) if account else None
         if numeric is not None:
             storage.upsert_match(artist_id, opportunity_id, numeric)
             matched += 1
@@ -1411,7 +1416,9 @@ def _store_artist_and_refresh_cached_guards(
     if _career_v2_matching_enabled(storage):
         # Answers/edits can make a previously absent comparison relevant.
         # Revisit the full live catalogue, using only local arithmetic.
-        return _match_artist_against_catalogue(artist_id, artist_dna, storage)
+        import numeric_matching_jobs
+        numeric_matching_jobs.enqueue(storage, user_id)
+        return {"matched_opportunities": 0, "queued_notifications": 0, "queued_rematch": True}
     refreshed = queued = 0
     for opportunity_id, opportunity, existing_match in storage.list_cached_matches_for_artist(artist_id):
         result = storage.career_match(user_id, opportunity_id, existing=existing_match)
@@ -1466,9 +1473,10 @@ def _apply_current_location_guards(
     artist = storage.get_artist_for_user(user["id"])
     if not artist:
         return matches
+    context = {}
     for item in matches:
         original = json.dumps(item["match"], ensure_ascii=False, sort_keys=True)
-        numeric = storage.career_match(user["id"], item["opportunity_id"], existing=item["match"])
+        numeric = storage.career_match(user["id"], item["opportunity_id"], existing=item["match"], context=context)
         if numeric is not None:
             item["match"] = numeric
             continue
@@ -1745,7 +1753,9 @@ def _finish_uploaded_cv_matches(user_id: str) -> None:
             scoring_backfill.setup(storage)
             pending_evidence = storage.connection.execute("SELECT 1 FROM scoring_backfill_jobs WHERE kind='artist' AND entity_id=? AND priority>0 AND status IN ('queued','running','paused')", (user_id,)).fetchone()
             assessment = storage.get_evidence_assessment("artist", user_id, artist["dna"])
-            if pending_evidence or (assessment.get("version") == "career-dna-v1" and assessment.get("research_state") == "researching"):
+            usable = (assessment.get("version") == "career-dna-v1" and assessment.get("status") == "current"
+                      and any(row.get("score") is not None and (row.get("origin") == "admin_override" or row.get("basis") != "self_reported") for row in assessment.get("styles", [])))
+            if pending_evidence or (assessment.get("version") == "career-dna-v1" and assessment.get("research_state") == "researching" and not usable):
                 storage.defer_cv_matching(user_id, "institution_research")
                 return
         if not storage.claim_cv_matching(user_id):
@@ -1996,7 +2006,7 @@ def _apply_profile_answers_locally(
             updated.setdefault("profile_question_deferred", []).append(question)
             applied += 1
             continue
-        if question in {"nationality", "languages", "all_disciplines"}:
+        if question in {"nationality", "languages", "all_disciplines", "height", "current_location", "professional_experience", "specialities"}:
             updated = apply_basic(updated, question, item.get("answer", item.get("value", value)))
             identity = updated.setdefault("identity", {})
             eligibility = updated.setdefault("eligibility", {})
@@ -2156,6 +2166,12 @@ def answer_artist_questions(
         allowed_followups = _private_fact_questions(user["id"], artist["dna"], storage)
         updated_dna, locally_applied = _apply_profile_answers_locally(artist["dna"], payload.answers)
         assessment = storage.get_evidence_assessment("artist", user["id"], artist["dna"])
+        if (any(answer.get("id") == "professional_experience" for answer in payload.answers)
+                and type(updated_dna.get("professional_experience_years_confirmed")) in {int, float}):
+            reported = updated_dna.get("professional_experience_years_confirmed", 0)
+            documented = assessment.get("experience", {}).get("years", 0)
+            if reported + 1 / 12 < documented:
+                raise ValueError("That is less than the professional time already documented in your CV. Please check your years and months.")
         updated_facts, fact_answers = apply_fact_answers(assessment["facts"], payload.answers) if assessment["status"] == "current" else ({}, 0)
         if fact_answers:
             updated_dna = normalise_profile(sync_confirmed_credits(updated_dna, updated_facts))
@@ -2165,6 +2181,8 @@ def answer_artist_questions(
             # These answers include availability, contract preferences and
             # gender, all of which can change which opportunities are suitable.
             outcome = _store_artist_and_refresh_cached_guards(user["id"], updated_dna, storage)
+        elif assessment.get("version") == "career-dna-v1":
+            raise ValueError("This answer no longer matches an outstanding profile question. Reload your questions and try again.")
         else:
             updated_dna = enrich_artist_dna(artist["dna"], payload.answers)
             outcome = _store_artist_and_refresh_cached_guards(user["id"], updated_dna, storage)
@@ -2268,9 +2286,14 @@ async def upload_cv(
 def get_cv_analysis(user: CurrentUser, storage: Storage, include_profile: bool = True) -> dict[str, Any]:
     """Polling endpoint for the setup screen; never keeps a browser request open."""
     job = storage.get_cv_analysis(user["id"])
+    import numeric_matching_jobs
+    refresh = numeric_matching_jobs.user_status(storage, user["id"])
     if not job:
         return {
-            "status": "not_started",
+            "status": "complete" if refresh else "not_started",
+            "profile_ready": bool(refresh),
+            "matching_status": "processing" if refresh in {"queued", "running"} else "failed" if refresh == "failed" else "complete" if refresh else "not_started",
+            "can_retry_matching": refresh == "failed",
             "uploads_used": storage.cv_upload_count_this_month(user["id"]),
             "cv_uploads": _cv_upload_allowance(user, storage),
         }
@@ -2290,6 +2313,9 @@ def get_cv_analysis(user: CurrentUser, storage: Storage, include_profile: bool =
         # saved profile too. New clients also show the separate matching phase.
         response["status"] = "complete"
         response["error"] = None
+        if refresh in {"queued", "running", "failed"}:
+            response["matching_status"] = "failed" if refresh == "failed" else "processing"
+            response["can_retry_matching"] = refresh == "failed"
     response["uploads_used"] = storage.cv_upload_count_this_month(user["id"])
     response["cv_uploads"] = _cv_upload_allowance(user, storage)
     if response["profile_ready"] and include_profile:
@@ -2300,6 +2326,10 @@ def get_cv_analysis(user: CurrentUser, storage: Storage, include_profile: bool =
 
 @app.post("/me/cv-analysis/retry-matches", status_code=status.HTTP_202_ACCEPTED)
 def retry_my_cv_matches(user: CurrentUser, storage: Storage) -> dict[str, Any]:
+    import numeric_matching_jobs
+    if numeric_matching_jobs.user_status(storage, user["id"]) == "failed":
+        numeric_matching_jobs.enqueue(storage, user["id"])
+        return {"status": "complete", "profile_ready": True, "matching_status": "processing", "queued_rematch": True}
     job = storage.get_cv_analysis(user["id"])
     if not job or job["status"] not in {"matching", "matching_failed"}:
         raise HTTPException(status_code=409, detail="There is no unfinished matching job to retry.")
@@ -2563,7 +2593,9 @@ def _run_import_worker(stop: threading.Event) -> None:
                         if result.get("queued_notifications"):
                             _deliver_queued_push_notifications(db)
                         return result
-                    worked = queue.match_saved_one(authorised, matcher) or queue.match_one(authorised, matcher)
+                    import numeric_matching_jobs
+                    worked = (numeric_matching_jobs.process_one(storage, lambda artist_id, dna, db: _match_artist_against_catalogue(artist_id, dna, db, numeric_only=True))
+                              or queue.match_saved_one(authorised, matcher) or queue.match_one(authorised, matcher))
             except Exception:
                 logger.exception("Opportunity import worker could not finish its iteration")
             finally:
@@ -2941,7 +2973,8 @@ def admin_scoring_backfill_status(owner: OwnerUser, storage: Storage) -> dict:
 def admin_career_matching_status(owner: OwnerUser, storage: Storage) -> dict:
     enabled = bool(storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-numeric-matching' AND value='true'").fetchone())
     counts = dict(storage.connection.execute("SELECT kind,COUNT(*) FROM evidence_assessments WHERE json_extract(facts_json,'$.engine_version')='career-dna-v1' GROUP BY kind").fetchall())
-    return {"enabled": enabled, "version": "stageviva-career-v2", "v2_enabled": bool(storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone()), "updated_records": counts}
+    import numeric_matching_jobs
+    return {"enabled": enabled, "version": "stageviva-career-v2", "v2_enabled": bool(storage.connection.execute("SELECT 1 FROM app_settings WHERE key='career-v2-matching' AND value='true'").fetchone()), "updated_records": counts, "numeric_refresh_jobs": numeric_matching_jobs.status(storage)}
 
 
 class CareerMatchingSwitch(BaseModel):
@@ -2951,10 +2984,14 @@ class CareerMatchingSwitch(BaseModel):
 
 @app.put("/admin/career-matching")
 def admin_career_matching_switch(payload: CareerMatchingSwitch, owner: OwnerUser, storage: Storage) -> dict:
+    previously_enabled = storage.career_v2_matching_enabled()
     if payload.rubric == "stageviva-career-v2":
         storage.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('career-v2-matching',?)", ("true" if payload.enabled else "false",))
     storage.connection.execute("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('career-numeric-matching',?)", ("true" if payload.enabled else "false",))
     storage.connection.commit()
+    if storage.career_v2_matching_enabled() and not previously_enabled:
+        import numeric_matching_jobs
+        numeric_matching_jobs.enqueue_all(storage)
     return admin_career_matching_status(owner, storage)
 
 

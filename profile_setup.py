@@ -1,12 +1,14 @@
 """Optional CV intake, bounded follow-ups and lossless multi-value profile facts."""
 import copy
 import json
+import math
+import re
 from datetime import date, datetime, timezone
 
 BASIC_IDS = {"all_disciplines", "nationality", "languages", "date_of_birth", "availability", "contract_preferences", "work_location_scope", "gender"}
 WORK_TYPES = {"Company contracts", "Musical theatre", "Commercial & screen work", "Cruise & resort contracts", "Apprenticeships / trainee positions", "Agency representation", "I'm open to different options"}
 LOCATION_SCOPES = {"near_home": "Prefer work near my current location", "current_country": "Prefer work in my current country", "anywhere": "Open to working abroad"}
-STYLE_NAMES = {"Ballet": "classical_ballet", "Contemporary": "contemporary", "Jazz": "jazz", "Commercial": "commercial", "Urban dance": "urban_dance", "Ballroom and Latin": "ballroom_latin", "Tap": "tap", "Acting": "acting", "Singing": "singing"}
+STYLE_NAMES = {"Ballet": "classical_ballet", "Contemporary": "contemporary", "Jazz": "jazz", "Commercial": "commercial", "Urban dance": "urban_dance", "Ballroom and Latin": "ballroom_latin", "Tap": "tap", "Acting": "acting", "Singing": "singing", "Acrobatics": "acrobatics"}
 
 
 def values(raw, field=None):
@@ -50,7 +52,64 @@ def apply_basic(document, identifier, raw):
     """Use explicit answers; never infer skill scores, fluency or work rights."""
     result = copy.deepcopy(document)
     identity = result.setdefault("identity", {})
-    if identifier == "nationality":
+    if identifier == "height":
+        try:
+            measurement = json.loads(raw) if isinstance(raw, str) and raw.startswith("{") else raw
+            if isinstance(measurement, dict):
+                if measurement.get("unit") == "ft_in":
+                    feet, inches = float(measurement.get("feet") or 0), float(measurement.get("inches") or 0)
+                    if feet < 0 or not feet.is_integer() or not 0 <= inches < 12:
+                        raise ValueError()
+                    height = (feet * 12 + inches) * 2.54
+                elif measurement.get("unit") == "cm":
+                    height = float(measurement["value"])
+                else:
+                    raise ValueError()
+            else:
+                height = float(re.sub(r"\s*cm$", "", str(measurement).strip(), flags=re.I))
+            if not math.isfinite(height) or not 50 <= height <= 250:
+                raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            raise ValueError("Please enter a valid height in centimetres or feet and inches.")
+        result.setdefault("physical", {})["height"] = f"{round(height, 1):g} cm"
+        result["matching_facts"] = {key: val for key, val in result.get("matching_facts", {}).items() if not key.startswith("height:")}
+    elif identifier == "current_location":
+        try:
+            location = json.loads(raw) if isinstance(raw, str) and raw.startswith("{") else raw
+        except ValueError:
+            raise ValueError("Please choose your country and enter your current city.")
+        if isinstance(location, dict):
+            city, country = str(location.get("city", "")).strip(), str(location.get("country", "")).strip()
+            if not 1 <= len(city) <= 120 or not 2 <= len(country) <= 120:
+                raise ValueError("Please choose your country and enter your current city.")
+            identity.update(location=f"{city}, {country}", location_city=city, location_country=country)
+        elif isinstance(location, str) and 2 <= len(location.strip()) <= 240:
+            identity["location"] = location.strip()
+        else:
+            raise ValueError("Please choose your country and enter your current city.")
+        result["matching_facts"] = {key: val for key, val in result.get("matching_facts", {}).items() if not key.startswith("residence:")}
+    elif identifier == "professional_experience":
+        try:
+            period = json.loads(raw) if isinstance(raw, str) and raw.startswith("{") else raw
+            if isinstance(period, dict):
+                years, months = float(period.get("years") or 0), float(period.get("months") or 0)
+                if years < 0 or not 0 <= months < 12 or not years.is_integer() or not months.is_integer():
+                    raise ValueError()
+                duration = years + months / 12
+            else:
+                duration = float(period)
+            if not math.isfinite(duration) or not 0 <= duration <= 80:
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise ValueError("Enter valid years and months of professional performing experience.")
+        result["professional_experience_years_confirmed"] = duration
+    elif identifier == "specialities":
+        selected = values(raw)
+        if len(selected) > 40 or any(len(item) > 120 for item in selected):
+            raise ValueError("Please keep your specialities short and specific.")
+        result["confirmed_specialities"] = selected
+        result["specialities_reviewed"] = True
+    elif identifier == "nationality":
         identity["nationalities"] = values(raw)
         identity["nationality"] = ", ".join(identity["nationalities"])
         result["matching_facts"] = {key: value for key, value in result.get("matching_facts", {}).items() if not key.startswith("citizenship:")}
@@ -113,6 +172,9 @@ def apply_basic(document, identifier, raw):
             if style not in existing:
                 result.setdefault("disciplines", []).append({"discipline": style, "level": "unknown", "confidence": "unknown", "evidence": ["Performer-confirmed discipline; preparation not yet assessed"]})
                 existing.add(style)
+                reported = result.setdefault("self_reported_disciplines", [])
+                if style not in reported:
+                    reported.append(style)
         result["disciplines_reviewed"] = True
     else:
         raise ValueError("Unsupported basic profile question.")

@@ -437,9 +437,9 @@ class ApiTest(unittest.TestCase):
         response = self.client.get("/me/profile-questions", headers=headers)
         self.assertEqual(response.status_code, 200, response.text)
         questions = response.json()["questions"]
-        self.assertIn("availability", [question["id"] for question in questions])
-        relocation = next(question for question in questions if question["id"] == "relocation")
-        self.assertEqual(relocation["type"], "single_select")
+        self.assertLessEqual(len(questions), 5)
+        gender = next(question for question in questions if question["id"] == "gender")
+        self.assertEqual(gender["type"], "single_select")
 
     def test_creator_can_grant_complimentary_premium(self) -> None:
         owner_token = self.register("owner@example.com", "StageViva Owner")
