@@ -27,9 +27,11 @@ def access(storage, user_id):
     propose = enabled and saved.get("submit_proposals") is True
     drafts = enabled and saved.get("create_drafts") is True
     manage = enabled and saved.get("manage_catalogue") is True
-    return {"role": ROLE if enabled else None, "read_only": not (propose or drafts or manage),
+    edit = enabled and saved.get("edit_catalogue") is True
+    return {"role": ROLE if enabled else None, "read_only": not (propose or drafts or manage or edit),
+            "can_edit_catalogue": edit,
             "can_submit_proposals": propose, "can_create_drafts": drafts, "can_manage_catalogue": manage,
-            "scopes": [*SCOPES, *(["research:propose"] if propose else []), *(["opportunities:draft:create"] if drafts else []), *(["opportunities:catalogue:manage"] if manage else [])] if enabled else [], "enabled": enabled}
+            "scopes": [*SCOPES, *(["research:propose"] if propose else []), *(["opportunities:draft:create"] if drafts else []), *(["opportunities:catalogue:manage"] if manage else []), *(["opportunities:catalogue:edit"] if edit else [])] if enabled else [], "enabled": enabled}
 
 
 def scrub(data):
@@ -46,9 +48,10 @@ class ResearchAccessChange(BaseModel):
     submit_proposals: bool | None = None
     create_drafts: bool | None = None
     manage_catalogue: bool | None = None
+    edit_catalogue: bool | None = None
 
 
-def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
+def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email, workspace_save=None):
     def require_reader(user: CurrentUser, storage: Storage):
         if not access(storage, user["id"])["enabled"]:
             raise HTTPException(403, "Research access has not been granted or has been revoked.")
@@ -97,7 +100,8 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
         propose = payload.submit_proposals if payload.submit_proposals is not None else saved.get("submit_proposals", False)
         drafts = payload.create_drafts if payload.create_drafts is not None else saved.get("create_drafts", False)
         manage = payload.manage_catalogue if payload.manage_catalogue is not None else saved.get("manage_catalogue", False)
-        entry = {"manage_catalogue": payload.enabled and manage, "actor": owner["id"], "enabled": payload.enabled, "submit_proposals": payload.enabled and propose, "create_drafts": payload.enabled and drafts, "at": datetime.now(timezone.utc).isoformat()}
+        edit = payload.edit_catalogue if payload.edit_catalogue is not None else saved.get("edit_catalogue", False)
+        entry = {"edit_catalogue": payload.enabled and edit, "manage_catalogue": payload.enabled and manage, "actor": owner["id"], "enabled": payload.enabled, "submit_proposals": payload.enabled and propose, "create_drafts": payload.enabled and drafts, "at": datetime.now(timezone.utc).isoformat()}
         saved = {**entry, "audit": [*saved.get("audit", []), entry][-50:]}
         storage.connection.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(saved)))
         storage.connection.commit()
@@ -179,3 +183,6 @@ def register(app, CurrentUser, OwnerUser, Storage, imports_dir, is_owner_email):
 
     from research_catalogue import register as register_catalogue
     register_catalogue(app, CurrentUser, Storage, access, imports_dir)
+
+    from research_catalogue_editor import register as register_editor
+    register_editor(app, CurrentUser, Storage, access, scrub, workspace_save)

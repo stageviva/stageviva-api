@@ -3486,10 +3486,10 @@ def test_native_push_token_now(user: CurrentUser, storage: Storage) -> dict[str,
 
 
 from opportunity_workspace_api import register as register_opportunity_workspace
-register_opportunity_workspace(app, OwnerUser, Storage, _admin_opportunity_view, IMPORTS_DIR)
+save_opportunity_workspace = register_opportunity_workspace(app, OwnerUser, Storage, _admin_opportunity_view, IMPORTS_DIR)
 
 from research_access import register as register_research_access
-register_research_access(app, CurrentUser, OwnerUser, Storage, lambda: IMPORTS_DIR, _is_owner_email)
+register_research_access(app, CurrentUser, OwnerUser, Storage, lambda: IMPORTS_DIR, _is_owner_email, save_opportunity_workspace)
 
 
 # Manual onboarding shares the stored profile, research queue and matching worker.

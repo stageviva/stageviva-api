@@ -258,6 +258,22 @@ def register(app, OwnerUser, Storage, admin_view, imports_dir):
             }
         )
         workflow["history"] = history[-30:]
+        if owner.get("research_editor"):
+            from opportunity_overrides import changes
+            def path_value(doc, path):
+                for key in path.split("."):
+                    doc = doc.get(key) if isinstance(doc, dict) else None
+                return doc
+            changed = changes(item["opportunity"], d)
+            audit = d.setdefault("stageviva_admin", {}).setdefault("research_edit_audit", [])
+            audit.append({
+                "actor": owner["id"], "at": datetime.now(timezone.utc).isoformat(),
+                "revision": payload.revision, "note": payload.research_note,
+                "fields": {path: {"before": path_value(item["opportunity"], path), "after": path_value(d, path)} for path in changed},
+                "styles_before": assessment.get("styles", []), "styles_after": rows,
+                "conditions_before": assessment.get("facts", {}).get("conditions", []), "conditions_after": conditions,
+            })
+            d["stageviva_admin"]["research_edit_audit"] = audit[-30:]
         workflow["styles"] = copy.deepcopy(rows)
         d.pop("private_scoring_facts", None)
         d = decorate(d, assessment={"styles": rows, "facts": facts})
@@ -293,7 +309,9 @@ def register(app, OwnerUser, Storage, admin_view, imports_dir):
         try:
             storage.connection.execute("BEGIN IMMEDIATE")
             latest = storage.get_opportunity_for_admin(identifier)
-            if not latest or latest["opportunity"] != item["opportunity"]:
+            if (not latest or latest["opportunity"] != item["opportunity"]
+                    or latest["visible"] != item["visible"]
+                    or latest.get("hidden_reason") != item.get("hidden_reason")):
                 raise HTTPException(
                     409, "This opportunity changed. Reload before saving."
                 )
@@ -406,3 +424,5 @@ def register(app, OwnerUser, Storage, admin_view, imports_dir):
             ],
             "message": "Review the Dot briefing and test the workspace before enabling any integration.",
         }
+
+    return save
